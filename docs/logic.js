@@ -40,30 +40,44 @@ export function sorted(products) {
     || (a.rank ?? 999) - (b.rank ?? 999) || a.name.localeCompare(b.name, 'fr'));
 }
 
-// Ce qui reste à compter aujourd'hui, dans l'ordre des étagères
-export const remaining = (products, count, scope) => sorted(products)
-  .filter(p => (scope === 'all' || p.cat === scope) && !count?.entries?.[p.id]);
-
-/* Consommation réelle : stock compté + livraisons − stock compté ensuite.
-   Seuls les comptages faits produit par produit (entries) sont utilisés. */
-export function usage(pid, counts, deliveries) {
-  const c = counts.filter(x => x.closedAt && x.entries?.[pid]).sort((a, b) => (a.id < b.id ? -1 : 1));
-  let used = 0, days = 0, n = 0, peak = 0;
-  for (let i = 1; i < c.length; i++) {
-    const a = c[i - 1].entries[pid], b = c[i].entries[pid];
-    const d = dayNum(c[i].id) - dayNum(c[i - 1].id);
-    if (d <= 0) continue;
-    const got = deliveries.reduce((s, l) => s + (l.at > a.at && l.at <= b.at ? +l.items?.[pid] || 0 : 0), 0);
-    const u = a.q + got - b.q;
-    if (u < 0) continue; // livraison pas notée : on ne devine pas
-    used += u; days += d; n++; peak = Math.max(peak, u / d);
+/* Mouvements de la journée. Ils sont rangés avec les livraisons et se reconnaissent à leur identifiant :
+   s_ = enlevé, r_ = remis, c_ = compté. Tout le reste est une vraie livraison. */
+export const kind = id => (/^[src]_/.test(id) ? id[0] : 'l');
+// Du plus récent au plus ancien. Trois touches de suite sur « − » font une seule ligne.
+export function feed(list) {
+  const out = [];
+  for (const l of [...list].sort((a, b) => b.at - a.at)) {
+    const k = kind(l.id), one = { k, by: l.by, day: l.day, at: l.at, first: l.at, src: [l] };
+    if (k === 'l') { out.push({ ...one, items: l.items }); continue; }
+    const [pid, q] = Object.entries(l.items || {})[0] || []; if (!pid) continue;
+    const g = out.find(x => x.k === k && x.by === l.by && x.pid === pid && x.day === l.day && x.first - l.at < 6e5);
+    if (g) { g.q = quarter(g.q + q); g.first = l.at; g.src.push(l); } else out.push({ ...one, pid, q });
   }
-  return { perDay: days ? used / days : null, peak, days, n };
+  return out;
 }
-export const MIN_DAYS = 14, MIN_COUNTS = 8;
+// Bouteilles enlevées par personne sur une journée
+export function outBy(list, day) {
+  const m = new Map();
+  for (const l of list) if (l.day === day && kind(l.id) === 's') m.set(l.by, quarter((m.get(l.by) || 0) - Object.values(l.items)[0]));
+  return m;
+}
+// Stock d'un produit à la fin de chaque jour noté. Un jour sans changement garde la valeur d'avant.
+export function byDay(pid, counts) {
+  let q = null; const m = new Map();
+  for (const c of [...counts].sort((a, b) => (a.id < b.id ? -1 : 1))) { q = c.entries?.[pid]?.q ?? c.totals?.[pid] ?? q; m.set(c.id, q); }
+  return m;
+}
+/* Consommation réelle : ce qui a été enlevé avec « − », sur les jours où l'équipe s'en est servie. */
+export function usage(pid, counts, now = dayKey()) {
+  const days = counts.filter(c => c.id < now && Object.values(c.entries || {}).some(e => e.out > 0));
+  let used = 0, peak = 0;
+  for (const c of days) { const o = Math.max(0, +c.entries[pid]?.out || 0); used += o; peak = Math.max(peak, o); }
+  return { perDay: days.length ? used / days.length : null, peak, days: days.length };
+}
+export const MIN_DAYS = 10;
 // Seuil : 2 jours de conso (ou la plus grosse journée). Idéal : 5 jours.
 export function suggest(p, u) {
-  if (u.perDay == null || u.days < MIN_DAYS || u.n < MIN_COUNTS) return null;
+  if (!u.perDay || u.days < MIN_DAYS) return null;
   const e = 1e-9;
   const min = Math.max(1, Math.ceil(u.perDay * 2 - e), Math.ceil(u.peak - e));
   const par = Math.max(min + 1, Math.ceil(u.perDay * 5 - e));

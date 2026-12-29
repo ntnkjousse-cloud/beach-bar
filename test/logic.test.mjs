@@ -30,17 +30,21 @@ test('bon collé', () => {
   const r = L.parseDelivery("12 x Cranberry (1 L)\n• Jus d'orange : 6\nTito's 2\nSirop fraise 3\n1 Orange\nBon du 29/12", P);
   assert.deepEqual(r.map(x => [x.id, x.q]), [['cran', 12], ['or', 6], ['tito', 2], [null, 3], ['or', 1]]);
 });
-test('reste à compter', () => {
-  const c = { entries: { cran: { q: 1 }, tito: { q: 1 } } };
-  assert.deepEqual(L.remaining(P, c, 'soft').map(p => p.id), ['or', 'fraise', 'gren']);
-  assert.equal(L.remaining(P, c, 'alcool').length, 0); assert.equal(L.remaining(P, null, 'all').length, 5);
+const mv = (id, by, pid, q, at, day = '2026-12-29') => ({ id, by, day, at, items: { [pid]: q } });
+test('la journée regroupe les touches de suite', () => {
+  const m = 6e4, D = [mv('s_1', 'Alex', 'cran', -1, 0), mv('s_2', 'Alex', 'cran', -1, m), mv('s_3', 'Léa', 'cran', -1, 2 * m), mv('s_4', 'Alex', 'cran', -1, 3 * m), mv('c_1', 'Alex', 'or', 4, 4 * m), mv('s_5', 'Alex', 'cran', -1, 30 * m), { id: 'bon-1', by: 'Claude', day: '2026-12-29', at: 5 * m, items: { cran: 12, or: 2 } }];
+  assert.deepEqual(L.feed(D).map(g => [g.k, g.by, g.q ?? null, g.src.length]), [['s', 'Alex', -1, 1], ['l', 'Claude', null, 1], ['c', 'Alex', 4, 1], ['s', 'Alex', -3, 3], ['s', 'Léa', -1, 1]]);
+  assert.deepEqual([...L.outBy(D, '2026-12-29')], [['Alex', 4], ['Léa', 1]]); assert.equal(L.outBy(D, '2026-12-30').size, 0);
 });
-test('consommation réelle avec livraison', () => {
-  const day = (id, q, at) => ({ id, closedAt: at, entries: { cran: { q, at } } });
-  const c = [day('2026-12-01', 10, 100), day('2026-12-02', 6, 200), day('2026-12-04', 8, 400)];
-  const u = L.usage('cran', c, [{ at: 300, items: { cran: 6 } }, { at: 50, items: { cran: 99 } }]);
-  assert.equal(u.perDay, 8 / 3); assert.equal(u.days, 3); assert.equal(L.suggest(by('cran'), u), null);
-  assert.deepEqual(L.suggest(by('cran'), { perDay: 2, peak: 5, days: 20, n: 15 }), { min: 5, par: 10 });
+test('stock jour par jour, un jour calme garde la valeur', () => {
+  const C = [{ id: '2026-12-17', totals: { cran: 6 } }, { id: '2026-12-29', entries: { cran: { q: 4, out: 2 } } }, { id: '2026-12-30', entries: { or: { q: 1, out: 1 } } }];
+  assert.deepEqual([...L.byDay('cran', C).values()], [6, 4, 4]);
+});
+test('consommation tirée de ce qui est enlevé', () => {
+  const C = Array.from({ length: 11 }, (_, i) => ({ id: '2026-12-' + (10 + i), entries: { cran: { q: 1, out: i % 2 ? 4 : 2 }, or: { q: 1 } } }));
+  const u = L.usage('cran', C, '2026-12-20'); assert.equal(u.days, 10); assert.equal(u.perDay, 3); assert.equal(u.peak, 4);
+  assert.deepEqual(L.suggest(by('cran'), u), { min: 6, par: 15 }); assert.equal(L.suggest(by('or'), L.usage('or', C, '2026-12-20')), null);
+  assert.equal(L.suggest(by('cran'), L.usage('cran', C, '2026-12-15')), null);
 });
 test('codes', () => {
   assert.match(L.newCode(), /^[A-Z2-9]{8}$/); assert.match(L.newCode(12), /^[A-Z2-9]{12}$/);

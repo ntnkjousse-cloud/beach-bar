@@ -10,76 +10,158 @@ const pl = (n, one, many = one + 's') => n + ' ' + (n > 1 ? many : one);
 let db, me = mem.get('name') || '';
 let P = new Map(), C = [], D = [], M = [], N = [], ready = false, net = { pending: 0, cached: false };
 let ui = { v: 'vInv', cat: 'soft', sub: '', q: '' };
-let run = null;     // comptage en cours sur ce téléphone
 let sheet = null;   // fiche ouverte
 let toastAct = null, toastT = 0;
 
 const today = () => L.dayKey();
 const all = () => L.sorted(P.values());
-const countOf = k => C.find(c => c.id === k);
 const stamp = () => ({ at: Date.now(), by: me });
 const newId = s => (L.norm(s).replace(/ /g, '-').slice(0, 30) || 'x') + '-' + Math.random().toString(36).slice(2, 6);
 
 /* ---------- Messages ---------- */
 function toast(msg, label, act) {
   const t = $('toast'); t.firstElementChild.textContent = msg; t.lastElementChild.textContent = label || '';
-  toastAct = act || null; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, act ? 7000 : 3200);
+  toastAct = act || null; t.classList.remove('top'); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, act ? 7000 : 3200);
 }
 async function copy(text, msg) {
   try { await navigator.clipboard.writeText(text); toast(msg); } catch { toast('Copie refusée par le téléphone.'); }
 }
 
-/* ---------- Inventaire ---------- */
+/* ---------- Personnes ---------- */
+const TONES = ['#B3253B', '#27304A', '#2F6B4F', '#1F6478', '#6B3E75', '#87560F'];
+const tone = name => { const i = [...M].sort((a, b) => a.at - b.at).findIndex(m => m.name === name); return TONES[(i < 0 ? [...String(name)].reduce((n, c) => n + c.charCodeAt(0), 0) : i) % TONES.length]; };
+const av = name => `<i class="av" style="background:${tone(name)}" aria-hidden="true">${esc([...String(name || '?')].slice(0, 2).join(''))}</i>`;
+const btl = n => fq(n) + (n >= 2 ? ' bouteilles' : ' bouteille');
+
+/* ---------- Mouvements : tout ce qui change le stock laisse une trace visible par l'équipe ---------- */
+const own = new Set();
+function note(pid, s, q, out = 0) { // copie locale de la journée, sans attendre la base
+  let c = C.find(x => x.id === today()); if (!c) C.push(c = { id: today(), date: today(), entries: {} });
+  const e = (c.entries ??= {})[pid] ??= {}; Object.assign(e, { q }, s); if (out) e.out = (e.out || 0) + out;
+}
+function move(pid, d, k) {
+  const p = P.get(pid), s = stamp(), id = k + '_' + today() + '-' + Math.random().toString(36).slice(2, 8), rec = { day: today(), items: { [pid]: d }, ...s };
+  const whole = k !== 'c' && Number.isInteger(d), stock = whole ? s : { ...L.split(Math.max(0, total(p) + d)), ...s }, out = k === 's' ? -d : 0;
+  if (whole) p.full = (+p.full || 0) + d; Object.assign(p, stock); own.add(id); D.push({ ...rec, id }); note(pid, s, total(p), out);
+  db.move(id, rec, pid, stock, whole ? d : 0, { q: total(p), ...s }, out); return id;
+}
+function undo(ids) {
+  let last = null;
+  for (const id of ids) {
+    const l = D.find(x => x.id === id); if (!l) continue;
+    const [pid, d] = Object.entries(l.items)[0], p = P.get(pid), k = L.kind(id), s = stamp(); D = D.filter(x => x !== l); if (!p) continue;
+    const whole = k !== 'c' && Number.isInteger(d), stock = whole ? s : { ...L.split(Math.max(0, total(p) - d)), ...s }, out = k === 's' ? d : 0;
+    if (whole) p.full = (+p.full || 0) - d; Object.assign(p, stock); if (l.day === today()) note(pid, s, total(p), out); last = p;
+    db.unmove(id, l.day, pid, stock, whole ? -d : 0, l.day === today() ? { q: total(p), ...s } : {}, out);
+  }
+  render(); return last;
+}
+function bump(id, d) {
+  const p = P.get(id); if (!p) return;
+  if (d < 0) {
+    if (total(p) <= 0) return toast('Il n’en reste plus.');
+    const m = move(id, +p.full >= 1 ? -1 : -p.open, 's'); render();
+    return toast(`${p.name} : reste ${fq(total(p))}`, 'Annuler', () => undo([m]));
+  }
+  // Un « + » juste après son propre « − » annule l'erreur au lieu d'ajouter une ligne.
+  const slip = D.filter(l => own.has(l.id) && L.kind(l.id) === 's' && l.items[id] === -1 && Date.now() - l.at < 6e5).sort((a, b) => b.at - a.at)[0];
+  const m = slip ? null : move(id, 1, 'r'); if (slip) undo([slip.id]); else render();
+  toast(`${p.name} : ${fq(total(P.get(id)))}`, m ? 'Annuler' : '', m ? () => undo([m]) : null);
+}
+const saying = g => {
+  const n = P.get(g.pid)?.name || 'un produit supprimé';
+  return g.k === 's' ? `a enlevé ${fq(-g.q)} ${n}` : g.k === 'r' ? `a remis ${fq(g.q)} ${n}` : g.k === 'c' ? `a compté ${n}${g.q ? ` (${g.q > 0 ? '+' : '−'}${fq(Math.abs(g.q))})` : ''}`
+    : 'a noté une livraison : ' + Object.entries(g.items).map(([id, q]) => fq(q) + ' ' + (P.get(id)?.name || '?')).join(', ');
+};
+/* Ce que les autres viennent de faire : la ligne s'allume et un message passe. */
+let known = null; const flash = new Map();
+function news(a) {
+  const live = known ? a.filter(l => !known.has(l.id) && !own.has(l.id) && Date.now() - l.at < 3e5) : [];
+  known = new Set([...(known || []), ...a.map(l => l.id)]); if (!live.length) return;
+  for (const l of live) for (const pid in l.items) flash.set(pid, Date.now() + 2600);
+  setTimeout(() => { for (const [k, t] of flash) if (t <= Date.now()) flash.delete(k); }, 2700);
+  return L.feed(a).find(g => g.src.some(l => live.includes(l)));
+}
+
+/* ---------- Stock ---------- */
 function rowHtml(p) {
-  const low = isLow(p), o = +p.open || 0;
-  const info = [p.format, p.place, p.by && p.at ? (L.dayKey(new Date(p.at)) === today() ? hour(p.at) : dShort(L.dayKey(new Date(p.at)))) + ', ' + p.by : ''].filter(Boolean).join(' · ');
-  return `<div class="row${low ? ' low' : ''}" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}${info ? `<span>${esc(info)}</span>` : ''}${low ? `<em>Commander ${toOrder(p)}</em>` : ''}</button>
-  <div class="ctr"><button type="button" data-a="bump" data-v="-1" aria-label="Une de moins : ${esc(p.name)}">−</button><button type="button" class="val" data-a="edit" aria-label="Stock de ${esc(p.name)}">${fq(total(p))}</button><button type="button" data-a="bump" data-v="1" aria-label="Une de plus : ${esc(p.name)}">+</button></div></div>`;
+  const low = isLow(p), fresh = p.by && p.at && L.dayKey(new Date(p.at)) === today();
+  const info = [p.format, p.place, p.by && p.at ? (fresh ? hour(p.at) : dShort(L.dayKey(new Date(p.at)))) + ', ' + p.by : ''].filter(Boolean).join(' · ');
+  return `<div class="row${low ? ' low' : ''}${flash.has(p.id) ? ' flash' : ''}" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}${info ? `<span>${esc(info)}</span>` : ''}${low ? `<em>Commander ${toOrder(p)}</em>` : ''}</button>
+  <div class="ctr"><button type="button" class="out" data-a="bump" data-v="-1" aria-label="Enlever une bouteille : ${esc(p.name)}">−</button><button type="button" class="val" data-a="pad" aria-label="${esc(p.name)} : ${fq(total(p))}. Toucher pour corriger">${fq(total(p))}</button><button type="button" data-a="bump" data-v="1" aria-label="Remettre une bouteille : ${esc(p.name)}">+</button></div></div>`;
 }
 const group = (items, key, row) => {
   const g = new Map(); for (const p of items) { const k = key(p); g.has(k) ? g.get(k).push(p) : g.set(k, [p]); }
-  return [...g].map(([k, a]) => `<div class="grp"><h2>${esc(k)}</h2>${a.map(row).join('')}</div>`).join('');
+  return [...g].map(([k, a]) => `<div class="grp" data-g="${esc(k)}"><h2>${esc(k)}</h2>${a.map(row).join('')}</div>`).join('');
 };
 function rInv() {
-  const c = countOf(today()), n = P.size, left = L.remaining(P.values(), c, 'all').length, done = n - left;
-  const who = c ? [...new Set(Object.values(c.entries || {}).map(e => e.by))].filter(Boolean).join(' et ') : '';
-  $('morning').innerHTML = !n ? '' : c?.closedAt
-    ? `<div class="morning done"><div><h2>Comptage du matin fait</h2><p>${hour(c.closedAt)}${who ? ', ' + esc(who) : ''}</p></div>${left ? `<button type="button" class="link" data-a="start">Compter ${left > 1 ? 'les ' + left + ' restants' : 'le dernier'}</button>` : ''}</div>`
-    : `<div class="morning"><h2>${done ? pl(done, 'produit compté', 'produits comptés') + ' sur ' + n : 'Comptage du matin'}</h2><p>${done ? esc(who) + (who.includes(' et ') ? ' ont commencé.' : ' a commencé.') : n + ' produits, un par un. À deux, prenez chacun une moitié.'}</p>${done ? `<div class="bar"><i style="width:${done / n * 100}%"></i></div>` : ''}<button type="button" class="btn big" data-a="start">${done ? 'Continuer' : 'Commencer'}</button></div>`;
+  const outs = [...L.outBy(D, today())].sort((a, b) => b[1] - a[1]);
+  $('day').innerHTML = outs.length && !ui.sort ? `<button type="button" class="day" data-a="tab" data-v="vHist"><span>Enlevé aujourd’hui</span>${outs.map(([n, q]) => `<b>${av(n)}${fq(q)}</b>`).join('')}</button>` : '';
   document.querySelectorAll('.seg [data-a=cat]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === ui.cat));
   const low = s => all().some(p => p.cat === ui.cat && (!s || p.sub === s) && isLow(p));
   $('chips').innerHTML = ['', ...SUBS[ui.cat]].map(s => `<button type="button" data-a="sub" data-v="${esc(s)}" aria-pressed="${ui.sub === s}">${s || 'Tout'}${low(s) ? '<i aria-label="à commander">•</i>' : ''}</button>`).join('');
   const q = L.norm(ui.q);
   const items = all().filter(p => (q ? L.norm(p.name).includes(q) : p.cat === ui.cat && (!ui.sub || p.sub === ui.sub)));
+  $('sortbar').innerHTML = ui.sort ? '<p>Tiens la poignée et glisse le produit à sa place.</p><button type="button" class="btn full" data-a="sort">Terminé</button>'
+    : items.length > 1 && !q ? '<button type="button" class="link" data-a="sort">Changer l’ordre</button>' : '';
   $('list').innerHTML = !ready ? '<p class="state">Chargement du stock…</p>'
-    : items.length ? group(items, p => (q ? CAT[p.cat] + ', ' : '') + p.sub, rowHtml)
+    : items.length ? group(items, p => (q ? CAT[p.cat] + ', ' : '') + p.sub, ui.sort ? p => `<div class="row drag" data-id="${esc(p.id)}"><div class="nm">${esc(p.name)}</div><button type="button" class="grip" aria-label="Déplacer ${esc(p.name)}. Flèches haut et bas au clavier"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 8h14M5 12h14M5 16h14"/></svg></button></div>` : rowHtml)
     : `<p class="state">${q ? 'Aucun produit ne correspond.' : 'Rien ici pour l’instant.'}</p>`;
 }
 
+/* ---------- Ordre de la liste : on glisse, et l'équipe voit le même ordre ---------- */
+function saveOrder() {
+  const r = {};
+  document.querySelectorAll('#list .grp').forEach(g => g.querySelectorAll('.row').forEach((el, i) => { const p = P.get(el.dataset.id); if (p && p.rank !== i + 1) r[p.id] = p.rank = i + 1; }));
+  if (Object.keys(r).length) db.ranks(r);
+}
+document.addEventListener('pointerdown', e => {
+  const h = e.target.closest?.('.grip'); if (!h) return; e.preventDefault();
+  const el = h.closest('.row'), box = el.parentElement; let y = e.clientY, from = y, sy = scrollY, raf = 0;
+  h.setPointerCapture(e.pointerId); el.classList.add('lift');
+  const step = () => {
+    if (y < 130) scrollBy(0, -9); else if (y > innerHeight - 130) scrollBy(0, 9);
+    let d = y - from + scrollY - sy; el.style.transform = `translateY(${d}px)`;
+    const mid = el.getBoundingClientRect().top + el.offsetHeight / 2, up = el.previousElementSibling, dn = el.nextElementSibling, was = el.offsetTop;
+    if (up?.matches('.row') && mid < up.getBoundingClientRect().top + up.offsetHeight / 2) box.insertBefore(el, up);
+    else if (dn?.matches('.row') && mid > dn.getBoundingClientRect().top + dn.offsetHeight / 2) box.insertBefore(dn, el);
+    if (el.offsetTop !== was) { from += el.offsetTop - was; el.style.transform = `translateY(${y - from + scrollY - sy}px)`; }
+    raf = requestAnimationFrame(step);
+  };
+  const mv = ev => { y = ev.clientY; }, end = () => { cancelAnimationFrame(raf); h.removeEventListener('pointermove', mv); el.classList.remove('lift'); el.style.transform = ''; saveOrder(); };
+  h.addEventListener('pointermove', mv); h.addEventListener('pointerup', end, { once: true }); h.addEventListener('pointercancel', end, { once: true }); raf = requestAnimationFrame(step);
+});
+document.addEventListener('keydown', e => {
+  const h = e.target.closest?.('.grip'), up = e.key === 'ArrowUp'; if (!h || !up && e.key !== 'ArrowDown') return; e.preventDefault();
+  const el = h.closest('.row'), o = up ? el.previousElementSibling : el.nextElementSibling; if (!o?.matches('.row')) return;
+  up ? o.before(el) : o.after(el); h.focus(); saveOrder();
+});
+
 /* ---------- À commander ---------- */
-const proposals = () => all().map(p => ({ p, u: L.usage(p.id, C, D) })).map(x => ({ ...x, s: L.suggest(x.p, x.u) })).filter(x => x.s);
+const proposals = () => all().map(p => ({ p, u: L.usage(p.id, C) })).map(x => ({ ...x, s: L.suggest(x.p, x.u) })).filter(x => x.s);
 function rOrd() {
   const items = all().filter(isLow), unset = all().filter(p => !p.set).length, prop = proposals();
-  const recent = [...D].sort((a, b) => b.at - a.at).slice(0, 3);
+  const recent = D.filter(l => L.kind(l.id) === 'l').sort((a, b) => b.at - a.at).slice(0, 3);
   $('nOrd').textContent = items.length || '';
   $('vOrd').innerHTML = `<div class="acts"><button type="button" class="btn full" data-a="copyOrd" ${items.length ? '' : 'disabled'}>Copier la commande</button><button type="button" class="btn" data-a="deliver">Livraison reçue</button></div>
   ${items.length ? group(items, p => CAT[p.cat], p => `<div class="row low" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}<span>Reste ${fq(total(p))}, on remonte à ${fq(Math.max(+p.par || 0, +p.min))}${p.format ? ' · ' + esc(p.format) : ''}</span></button><div class="qty">${toOrder(p)}</div></div>`) : '<p class="state">Tout est au-dessus du seuil. Rien à commander.</p>'}
-  ${unset ? `<div class="tip"><h3>${unset > 1 ? unset + ' seuils pas encore réglés' : 'Un seuil pas encore réglé'}</h3><p>Pour ces produits, la quantité vient d’un chiffre par défaut. L’appli te les demande pendant le comptage.</p></div>` : ''}
+  ${unset ? `<div class="tip"><h3>${unset > 1 ? unset + ' seuils pas encore réglés' : 'Un seuil pas encore réglé'}</h3><p>Pour ces produits, la quantité vient d’un chiffre par défaut. Touche un produit pour mettre le tien.</p></div>` : ''}
   ${prop.length ? `<div class="tip"><h3>${prop.length > 1 ? prop.length + ' seuils à ajuster' : 'Un seuil à ajuster'}</h3><p>D’après ce que vous consommez vraiment : 2 jours d’avance au minimum, 5 jours après commande.</p>${prop.slice(0, 6).map(({ p, u, s }) => `<div class="row" data-id="${esc(p.id)}"><div class="nm">${esc(p.name)}<span>${u.perDay.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} par jour. Mini ${fq(p.min)} → ${s.min}, idéal ${fq(p.par)} → ${s.par}</span></div><button type="button" class="btn" data-a="adopt">Adopter</button></div>`).join('')}${prop.length > 1 ? `<button type="button" class="link" data-a="adoptAll">Adopter les ${prop.length}</button>` : ''}</div>` : ''}
   ${recent.length ? `<div class="grp"><h2>Dernières livraisons</h2>${recent.map(l => `<div class="row"><div class="nm">${dShort(l.day)}, ${hour(l.at)}<span>${esc(Object.entries(l.items).map(([id, q]) => fq(q) + ' ' + (P.get(id)?.name || '?')).join(', '))}. Noté par ${esc(l.by)}</span></div></div>`).join('')}</div>` : ''}`;
 }
 
-/* ---------- Historique ---------- */
-const qAt = (c, id) => c.entries?.[id]?.q ?? c.totals?.[id] ?? null;
+/* ---------- Journée ---------- */
+const evHtml = (g, who = true) => `<div class="ev" data-ids="${esc(g.src.map(l => l.id).join(' '))}">${who ? av(g.by) : ''}<p>${who ? `<b>${esc(g.by)}</b> ` : ''}${esc(who ? saying(g) : saying(g).replace(/^a /, '').replace(/^./, c => c.toUpperCase()))}<span>${hour(g.at)}</span></p>${g.k !== 'l' && g.day === today() && (g.by === me || mineM()?.owner) ? '<button type="button" class="link" data-a="back">Annuler</button>' : ''}</div>`;
+const dayName = k => (k === today() ? 'Aujourd’hui' : new Date(k + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }));
 function rHist() {
-  const ds = C.filter(c => c.closedAt != null).slice(-10).reverse();
-  if (!ds.length) { $('vHist').innerHTML = '<p class="state">Aucun comptage terminé pour l’instant.</p>'; return; }
-  const items = all(), use = new Map(items.map(p => [p.id, L.usage(p.id, C, D).perDay])), anyUse = [...use.values()].some(x => x != null);
+  const f = L.feed(D), days = [...new Set(f.map(g => g.day))].slice(0, 2);
+  const ds = C.filter(c => c.id < today()).slice(-10).reverse(), items = all(), use = new Map(items.map(p => [p.id, L.usage(p.id, C).perDay])), anyUse = [...use.values()].some(x => x != null);
   let cat = '';
-  $('vHist').innerHTML = `<div class="acts"><button type="button" class="btn" data-a="xls">Exporter en Excel</button></div><div class="scroll"><table><thead><tr><th>Produit</th><th>Actuel</th>${anyUse ? '<th>Conso/jour</th>' : ''}${ds.map(c => `<th>${dShort(c.id)}</th>`).join('')}</tr></thead><tbody>${items.map(p => {
-    const head = p.cat !== cat ? `<tr><td class="cat">${CAT[cat = p.cat]}</td><td colspan="${ds.length + 1 + anyUse}"></td></tr>` : '';
-    return head + `<tr><td>${esc(p.name)}</td><td><b>${fq(total(p))}</b></td>${anyUse ? `<td>${use.get(p.id) == null ? '–' : use.get(p.id).toLocaleString('fr-FR', { maximumFractionDigits: 1 })}</td>` : ''}${ds.map((c, i) => { const v = qAt(c, p.id), w = ds[i + 1] ? qAt(ds[i + 1], p.id) : null; return v == null ? '<td>–</td>' : `<td class="${w == null || v === w ? '' : v < w ? 'dn' : 'up'}">${fq(v)}</td>`; }).join('')}</tr>`;
-  }).join('')}</tbody></table></div>`;
+  $('vHist').innerHTML = (days.length ? days.map(k => `<div class="grp"><h2>${esc(dayName(k))}</h2>${f.filter(g => g.day === k).map(g => evHtml(g)).join('')}</div>`).join('') : '<p class="state">Rien n’a bougé aujourd’hui.</p>')
+  + (ds.length ? `<div class="grp"><h2>Stock jour par jour</h2></div><div class="scroll"><table><thead><tr><th>Produit</th><th>Actuel</th>${anyUse ? '<th>Conso/jour</th>' : ''}${ds.map(c => `<th>${dShort(c.id)}</th>`).join('')}</tr></thead><tbody>${items.map(p => {
+    const v = L.byDay(p.id, C), head = p.cat !== cat ? `<tr><td class="cat">${CAT[cat = p.cat]}</td><td colspan="${ds.length + 1 + anyUse}"></td></tr>` : '';
+    return head + `<tr><td>${esc(p.name)}</td><td><b>${fq(total(p))}</b></td>${anyUse ? `<td>${use.get(p.id).toLocaleString('fr-FR', { maximumFractionDigits: 1 })}</td>` : ''}${ds.map((c, i) => { const q = v.get(c.id), w = ds[i + 1] ? v.get(ds[i + 1].id) : null; return q == null ? '<td>–</td>' : `<td class="${w == null || q === w ? '' : q < w ? 'dn' : 'up'}">${fq(q)}</td>`; }).join('')}</tr>`;
+  }).join('')}</tbody></table></div><div class="acts"><button type="button" class="btn" data-a="xls">Exporter en Excel</button></div>` : '');
 }
 
 /* ---------- Mots à l'équipe ---------- */
@@ -99,7 +181,7 @@ function rNote() {
   }).join('') : '<p class="state">Aucun mot pour l’instant. Écris ici ce que le prochain doit savoir.</p>';
 }
 function readNotes() {
-  if (ui.v !== 'vNote' || document.hidden || run || !unread().length) return;
+  if (ui.v !== 'vNote' || document.hidden || !unread().length) return;
   seenAt = Math.max(...N.map(n => n.at)); mem.set('seen', seenAt); db.seen(seenAt);
 }
 function sendNote() {
@@ -115,92 +197,12 @@ function render() {
   const off = net.cached || navigator.onLine === false;
   $('net').hidden = !off;
   $('net').textContent = 'Hors ligne. ' + (net.pending ? pl(net.pending, 'changement en attente', 'changements en attente') + '.' : 'Tu peux continuer à compter.');
-  rInv(); rOrd(); readNotes(); rNote(); if (ui.v === 'vHist') rHist();
+  $('meAv').innerHTML = av(me); if (!ui.sort) rInv(); rOrd(); readNotes(); rNote(); if (ui.v === 'vHist') rHist();
 }
-
-/* ---------- Comptage du matin ---------- */
-const lastQ = p => { for (let i = C.length - 1; i >= 0; i--) if (C[i].id < today()) { const q = qAt(C[i], p.id); if (q != null) return { q, day: C[i].id }; } return null; };
-function openStart() {
-  const c = countOf(today()), n = s => L.remaining(P.values(), c, s).length, soft = n('soft'), alc = n('alcool');
-  const unset = all().filter(p => !p.set && !c?.entries?.[p.id]).length;
-  const go = (scope, label, k) => (k ? `<button type="button" class="btn big${scope === 'all' ? ' full' : ''}" data-a="go" data-v="${scope}">${label}, ${k}</button>` : '');
-  openSheet({ t: 'start', th: !!unset }, `<h2>Qu’est-ce que tu comptes ?</h2><div style="display:grid;gap:10px">${soft && alc ? go('all', 'Tout', soft + alc) : ''}${go('soft', 'Seulement les softs', soft)}${go('alcool', 'Seulement les alcools', alc)}</div>
-  ${unset ? `<label style="display:flex;gap:12px;align-items:center;margin-top:16px;min-height:44px"><input type="checkbox" id="th" checked style="width:24px;min-height:24px;height:24px;flex:none;accent-color:var(--red)"><span>Régler aussi les seuils au passage<br><span class="mut sm">${unset > 1 ? unset + ' restent' : '1 reste'} à faire, une seule fois par produit</span></span></label>` : ''}`);
-}
-function go(scope) {
-  const th = $('th')?.checked ?? false; closeSheet();
-  run = { scope, th, day: today(), done: [], id: null, step: 'q', val: 0 }; next();
-}
-function next() {
-  if (!toastAct) $('toast').hidden = true;
-  const left = L.remaining(P.values(), countOf(run.day), run.scope).filter(p => !run.skipped?.has(p.id));
-  if (!left.length) return finish();
-  show(left[0].id);
-}
-function show(id, back) {
-  const p = P.get(id), e = countOf(run.day)?.entries?.[id];
-  Object.assign(run, { id, step: 'q', val: back && e ? e.q : total(p), base: total(p), touched: false }); rCount();
-}
-function rCount() {
-  if (!run) return;
-  const p = P.get(run.id); if (run.step !== 'end' && !p) return next();
-  const el = $('count'); el.hidden = false; document.body.style.overflow = 'hidden';
-  if (run.step === 'end') return rEnd();
-  const c = countOf(run.day), pool = all().filter(x => run.scope === 'all' || x.cat === run.scope), n = pool.filter(x => c?.entries?.[x.id]).length;
-  const other = c?.entries?.[run.id], theirs = other && other.by !== me && !run.done.includes(run.id);
-  const l = lastQ(p), i = Math.floor(run.val), o = run.val - i;
-  const head = `<div class="chead"><button type="button" class="round" data-a="stop" aria-label="Quitter le comptage">✕</button><div><b>${esc(p.sub)}</b>${n} sur ${pool.length}</div><span></span><div class="bar"><i style="width:${n / pool.length * 100}%"></i></div></div>`;
-  el.innerHTML = run.step === 'q' ? `<div class="cnt">${head}<div class="cmid"><h2>${esc(p.name)}</h2><p class="mut">${[p.format, p.place, l ? `Le ${dShort(l.day)} : ${fq(l.q)}` : ''].filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</p>
-    ${theirs ? `<p class="note">${esc(other.by)} vient de le compter : ${fq(other.q)}</p>` : ''}
-    <div class="bigstep"><button type="button" data-a="cq" data-v="-1" aria-label="Une de moins">−</button><input id="cv" inputmode="decimal" autocomplete="off" aria-label="Bouteilles pleines" value="${i}"><button type="button" data-a="cq" data-v="1" aria-label="Une de plus">+</button></div>
-    <p class="lab" style="margin-bottom:8px">Bouteille entamée</p><div class="fracs">${[0, .25, .5, .75].map(f => `<button type="button" data-a="cf" data-v="${f}" aria-pressed="${f === o}">${f ? fq(f) : 'Non'}</button>`).join('')}</div></div>
-    <div class="cfoot"><button type="button" class="btn big full" data-a="cok" id="cok">${okLabel(theirs)}</button><div class="duo"><button type="button" class="link" data-a="cback" ${run.done.length ? '' : 'disabled'}>Retour</button><button type="button" class="link" data-a="cskip">Passer</button></div></div></div>`
-  : `<div class="cnt">${head}<div class="cmid"><h2>${esc(p.name)}</h2><p class="mut">Tu en as ${fq(total(p))}. Règle ses seuils une fois pour toutes.</p>
-    <div class="pair"><div><p class="lab">En dessous de combien on commande ?</p>${stepper('tmin', run.min)}</div><div><p class="lab">On remonte à combien ?</p>${stepper('tpar', run.par)}</div></div></div>
-    <div class="cfoot"><button type="button" class="btn big full" data-a="tok">C’est bon</button><div class="duo"><button type="button" class="link" data-a="tlater">Plus tard</button><button type="button" class="link" data-a="tnever">Seulement compter</button></div></div></div>`;
-}
-const okLabel = theirs => (theirs && !run.touched ? 'Suivant' : run.val === run.base ? `Pareil, ${fq(run.val)}` : `Valider ${fq(run.val)}`);
-const stepper = (id, v) => `<div class="step"><button type="button" data-a="st" data-v="-1" data-for="${id}" aria-label="Moins">−</button><input id="${id}" inputmode="decimal" autocomplete="off" value="${v == null || v === '' ? '' : String(v).replace('.', ',')}"><button type="button" data-a="st" data-v="1" data-for="${id}" aria-label="Plus">+</button></div>`;
-function readCv() {
-  const v = L.parseQ($('cv')?.value); if (v == null) return;
-  const i = Math.floor(v), o = v - i; run.val = i + (o || (run.val - Math.floor(run.val)));
-}
-function countOk() {
-  readCv();
-  const p = P.get(run.id), other = countOf(run.day)?.entries?.[run.id];
-  if (other && other.by !== me && !run.done.includes(run.id) && !run.touched) return next();
-  const s = stamp(), q = run.val;
-  db.count(run.day, run.id, { q, ...s }, { ...L.split(q), ...s });
-  Object.assign(p, L.split(q), s);
-  let c = countOf(run.day); if (!c) { C.push(c = { id: run.day, date: run.day, entries: {} }); C.sort((a, b) => (a.id < b.id ? -1 : 1)); } (c.entries ??= {})[run.id] = { q, ...s };
-  if (!run.done.includes(run.id)) run.done.push(run.id);
-  if (run.th && !p.set) { Object.assign(run, { step: 't', min: p.min, par: p.par }); rCount(); } else next();
-}
-function thOk() {
-  let min = L.parseQ($('tmin').value), par = L.parseQ($('tpar').value);
-  if (min == null || par == null) return toast('Mets un chiffre dans les deux cases.');
-  if (par < min) return toast('Le stock après commande doit être plus haut que le mini.');
-  Object.assign(P.get(run.id), { min, par, set: true }); db.setProduct(run.id, { min, par, set: true }); next();
-}
-function finish() {
-  run.step = 'end';
-  const c = countOf(run.day), left = L.remaining(P.values(), c, 'all').length;
-  if (!left && c && !c.closedAt) { const f = { closedAt: Date.now(), closedBy: me }; Object.assign(c, f); db.closeCount(run.day, f); }
-  rCount();
-}
-function rEnd() {
-  const c = countOf(run.day), left = L.remaining(P.values(), c, 'all'), e = Object.values(c?.entries || {}), low = all().filter(isLow).length;
-  const t = e.length ? Math.max(1, Math.round((Math.max(...e.map(x => x.at)) - Math.min(...e.map(x => x.at))) / 6e4)) : 0;
-  const s = left.filter(p => p.cat === 'soft').length, a = left.length - s;
-  $('count').innerHTML = `<div class="cnt"><div class="chead"><button type="button" class="round" data-a="stop" aria-label="Fermer">✕</button></div><div class="cmid"><h2>${c?.closedAt ? 'Comptage fini' : left.length ? 'Ta partie est finie' : 'Comptage fini'}</h2>
-    <p class="mut">${pl(e.length, 'produit compté', 'produits comptés')}${t && t < 120 ? ' en ' + t + ' min' : ''}. ${low ? low + ' à commander.' : 'Rien à commander.'}</p>
-    ${left.length ? `<p class="note">Il reste ${[s && pl(s, 'soft'), a && pl(a, 'alcool')].filter(Boolean).join(' et ')} à compter.</p>` : ''}</div>
-    <div class="cfoot">${left.length ? `<button type="button" class="btn big full" data-a="rest">Compter le reste</button>${c?.closedAt ? '' : '<button type="button" class="btn big" data-a="closeAnyway">Terminer sans les compter</button>'}` : low ? '<button type="button" class="btn big full" data-a="copyOrd">Copier la commande</button>' : ''}<button type="button" class="btn big" data-a="stop">${left.length && !c?.closedAt ? 'Laisser à un collègue' : 'Voir l’inventaire'}</button></div></div>`;
-}
-function stop() { run = null; $('count').hidden = true; $('count').innerHTML = ''; document.body.style.overflow = ''; render(); }
 
 /* ---------- Fiches ---------- */
 function openSheet(s, html) { sheet = s; $('sheet').innerHTML = html; $('sheet').hidden = $('veil').hidden = false; $('sheet').scrollTop = 0; $('toast').hidden = true; }
+const stepper = (id, v) => `<div class="step"><button type="button" data-a="st" data-v="-1" data-for="${id}" aria-label="Moins">−</button><input id="${id}" inputmode="decimal" autocomplete="off" value="${v == null || v === '' ? '' : String(v).replace('.', ',')}"><button type="button" data-a="st" data-v="1" data-for="${id}" aria-label="Plus">+</button></div>`;
 function closeSheet() { sheet = null; $('sheet').hidden = $('veil').hidden = true; $('sheet').innerHTML = ''; }
 const opts = (a, v) => a.map(x => `<option${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('');
 function openProduct(id) {
@@ -220,14 +222,23 @@ function saveProduct() {
   const old = sheet.id && P.get(sheet.id);
   const f = { name, cat: $('pc').value, sub: $('ps').value, format: $('pfo').value.trim(), place: $('ppl').value.trim(), min, par };
   if (!old || min !== old.min || par !== old.par) f.set = true;
-  if (!old || q !== total(old)) Object.assign(f, L.split(q), stamp());
-  if (old) { Object.assign(old, f); db.setProduct(sheet.id, f); } else { const id = newId(name), p = { ...f, rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, p); }
+  const d = old ? L.quarter(q - total(old)) : 0; if (!old) Object.assign(f, L.split(q), stamp());
+  if (old) { Object.assign(old, f); db.setProduct(sheet.id, f); if (d) move(sheet.id, d, 'c'); } else { const id = newId(name), p = { ...f, rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, p); }
   closeSheet(); render(); toast(name + ' enregistré');
 }
-function bump(id, d) {
-  const p = P.get(id); if (!p) return; const s = stamp(), was = { full: +p.full || 0, open: +p.open || 0 };
-  if (d < 0 && !was.full) { if (!was.open) return; Object.assign(p, { open: 0 }, s); db.setProduct(id, { open: 0, ...s }); } else { p.full = was.full + d; Object.assign(p, s); db.bump(id, d, s); }
-  render(); toast(p.name + ' : ' + fq(total(p)), 'Annuler', () => { const q = P.get(id); if (!q) return; if (was.full === q.full) { q.open = was.open; db.setProduct(id, { open: was.open }); } else { q.full -= d; db.bump(id, -d, {}); } render(); });
+/* Corriger un chiffre, dans l'ordre qu'on veut */
+function openPad(id) {
+  const p = P.get(id); if (!p) return; const v = total(p); openSheet({ t: 'pad', id, val: v }, `<h2>${esc(p.name)}</h2><p class="c mut sm">Il y en a combien, en vrai ?</p>
+  <div class="bigstep"><button type="button" data-a="pq" data-v="-1" aria-label="Une de moins">−</button><input id="cv" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Bouteilles pleines" value="${Math.floor(v)}"><button type="button" data-a="pq" data-v="1" aria-label="Une de plus">+</button></div>
+  <p class="lab c" style="margin-bottom:8px">Bouteille entamée</p><div class="fracs">${[0, .25, .5, .75].map(f => `<button type="button" data-a="pf" data-v="${f}">${f ? fq(f) : 'Non'}</button>`).join('')}</div>
+  <button type="button" class="btn big full" data-a="pok" id="pok" style="margin-top:18px"></button><p class="c"><button type="button" class="link" data-a="edit">Modifier la fiche</button></p>`); padSync();
+}
+function readCv() { const v = L.parseQ($('cv')?.value); if (v == null) return; const i = Math.floor(v), o = v - i; sheet.val = i + (o || sheet.val - Math.floor(sheet.val)); }
+function padSync() { document.querySelectorAll('.fracs button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === sheet.val - Math.floor(sheet.val))); $('pok').textContent = 'C’est bon, ' + fq(sheet.val); }
+function padOk() {
+  readCv(); const { id, val } = sheet, p = P.get(id); closeSheet(); if (!p) return; const d = L.quarter(val - total(p));
+  if (d) { const m = move(id, d, 'c'); render(); return toast(`${p.name} : ${fq(val)}`, 'Annuler', () => undo([m])); }
+  const s = stamp(); Object.assign(p, s); db.setProduct(id, s); render(); toast(`${p.name} : ${fq(val)}, vérifié`);
 }
 
 /* Livraison : pré-remplie avec la commande en cours, ou collée depuis le bon */
@@ -250,16 +261,21 @@ function deliverOk() {
   const items = Object.fromEntries([...sheet.items].filter(([id, q]) => q > 0 && P.has(id))), n = Object.keys(items).length;
   if (!n) return toast('Aucune quantité à ajouter.');
   const id = today() + '-' + Math.random().toString(36).slice(2, 7), rec = { day: today(), items, ...stamp() };
-  db.deliver(id, rec); closeSheet(); toast(pl(n, 'produit ajouté', 'produits ajoutés') + ' au stock', 'Annuler', () => db.undoDelivery(id, rec));
+  own.add(id); db.deliver(id, rec, Object.fromEntries(Object.entries(items).map(([k, q]) => [k, { q: L.quarter(total(P.get(k)) + q), at: rec.at, by: me }]))); closeSheet(); toast(pl(n, 'produit ajouté', 'produits ajoutés') + ' au stock', 'Annuler', () => db.undoDelivery(id, rec));
 }
 
-/* Réglages */
+/* Profil : le sien, puis celui des autres */
+const mineToday = n => L.feed(D.filter(l => l.day === today() && l.by === n));
+const doneHtml = (n, none) => { const f = mineToday(n); return f.length ? f.map(g => evHtml(g, false)).join('') : `<p class="mut sm c">${none}</p>`; };
+const headHtml = n => `<div class="who">${av(n)}<h2>${esc(n)}</h2><p class="mut">${btl(L.outBy(D, today()).get(n) || 0)} enlevée${(L.outBy(D, today()).get(n) || 0) >= 2 ? 's' : ''} aujourd’hui</p></div>`;
+function openPerson(id) { const m = M.find(x => x.id === id); if (m) openSheet({ t: 'person', id }, headHtml(m.name) + doneHtml(m.name, 'Rien pour l’instant.') + '<p class="c"><button type="button" class="link" data-a="settings">Retour</button></p>'); }
 async function openSettings() {
-  const mine = M.find(m => m.id === db.uid()), owner = !!mine?.owner;
-  openSheet({ t: 'settings' }, `<h2>Réglages</h2><form id="nf"><div class="f"><label for="sn">Ton prénom</label><div class="tools" style="margin:0"><input id="sn" value="${esc(me)}" autocomplete="given-name"><button class="btn" type="submit">Changer</button></div></div></form>
-  <h3>L’équipe</h3>${M.map(m => `<div class="row" data-id="${esc(m.id)}"><div class="nm">${esc(m.name)}${m.id === db.uid() ? '<span>C’est toi</span>' : ''}</div>${owner && m.id !== db.uid() ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('')}
+  const owner = !!mineM()?.owner, outs = L.outBy(D, today());
+  openSheet({ t: 'settings' }, `${headHtml(me)}<div id="mine">${doneHtml(me, 'Touche « − » dans Stock quand tu prends une bouteille : elle s’affiche ici et chez les autres.')}</div>
+  <h3>L’équipe</h3>${M.filter(m => m.id !== db.uid()).map(m => `<div class="row" data-id="${esc(m.id)}"><button type="button" class="nm mate" data-a="person">${av(m.name)}<div>${esc(m.name)}<span>${outs.get(m.name) ? fq(outs.get(m.name)) + ' enlevée' + (outs.get(m.name) >= 2 ? 's' : '') + ' aujourd’hui' : 'Rien enlevé aujourd’hui'}</span></div></button>${owner ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('') || '<p class="mut sm">Personne d’autre pour l’instant.</p>'}
   ${owner ? `<h3>Code d’équipe</h3><p class="code" id="code">…</p><div class="acts" style="margin-top:0"><button type="button" class="btn full" data-a="invite">Copier l’invitation</button><button type="button" class="btn" data-a="recode">Changer le code</button></div><p class="mut sm">Changer le code ne déconnecte personne. Pour quelqu’un qui part : retire-le, puis change le code.</p><h3>Ton code de responsable</h3><p class="code" id="acode">…</p><p class="mut sm">Garde-le pour toi. Si tu changes de téléphone, tape-le à la place du code d’équipe pour retrouver tes droits.</p>` : ''}
-  <h3>Données</h3><button type="button" class="btn big" data-a="xls">Exporter en Excel</button><p class="c"><button type="button" class="link" data-a="close">Fermer</button></p>`);
+  <form id="nf" style="margin-top:18px"><div class="f"><label for="sn">Ton prénom</label><div class="tools" style="margin:0"><input id="sn" value="${esc(me)}" autocomplete="given-name"><button class="btn" type="submit">Changer</button></div></div></form>
+  <button type="button" class="btn big" data-a="xls">Exporter en Excel</button><p class="c"><button type="button" class="link" data-a="close">Fermer</button></p>`);
   if (owner) { try { const c = await db.codes(); if ($('code')) { $('code').textContent = sheet.code = c.team; $('acode').textContent = c.admin; } } catch { if ($('code')) $('code').textContent = $('acode').textContent = 'Il faut du réseau'; } }
 }
 const invite = code => `Salut voici l'appli pour l'inventaire du bar.\n\n1. Ouvre ce lien : ${location.origin + location.pathname}\n2. Ajoute-la à ton écran d'accueil (Partager puis Sur l'écran d'accueil)\n3. Ouvre-la depuis l'icône et tape ce code : ${code}`;
@@ -267,11 +283,13 @@ const invite = code => `Salut voici l'appli pour l'inventaire du bar.\n\n1. Ouvr
 async function exportXls() {
   toast('Préparation du fichier…');
   try {
-    const X = await import('./vendor/xlsx.js'), wb = X.utils.book_new(), n = v => (v == null || v === '' ? '' : +v), done = C.filter(c => c.closedAt != null);
-    const a = X.utils.aoa_to_sheet([['Catégorie', 'Famille', 'Produit', 'Format', 'Emplacement', 'Stock', 'Commander sous', 'Remonter à', 'À commander', 'Conso par jour'], ...all().map(p => [CAT[p.cat], p.sub, p.name, p.format || '', p.place || '', total(p), n(p.min), n(p.par), toOrder(p) || '', L.usage(p.id, C, D).perDay ?? ''])]);
+    const X = await import('./vendor/xlsx.js'), wb = X.utils.book_new(), n = v => (v == null || v === '' ? '' : +v), done = C.slice(-60);
+    const a = X.utils.aoa_to_sheet([['Catégorie', 'Famille', 'Produit', 'Format', 'Emplacement', 'Stock', 'Commander sous', 'Remonter à', 'À commander', 'Conso par jour'], ...all().map(p => [CAT[p.cat], p.sub, p.name, p.format || '', p.place || '', total(p), n(p.min), n(p.par), toOrder(p) || '', L.usage(p.id, C).perDay ?? ''])]);
     a['!cols'] = [9, 11, 27, 13, 16, 8, 15, 12, 13, 14].map(wch => ({ wch })); X.utils.book_append_sheet(wb, a, 'Inventaire');
-    const b = X.utils.aoa_to_sheet([['Produit', ...done.map(c => c.id)], ...all().map(p => [p.name, ...done.map(c => qAt(c, p.id) ?? '')])]);
-    b['!cols'] = [{ wch: 27 }, ...done.map(() => ({ wch: 11 }))]; X.utils.book_append_sheet(wb, b, 'Comptages');
+    const b = X.utils.aoa_to_sheet([['Produit', ...done.map(c => c.id)], ...all().map(p => { const v = L.byDay(p.id, C); return [p.name, ...done.map(c => v.get(c.id) ?? '')]; })]);
+    b['!cols'] = [{ wch: 27 }, ...done.map(() => ({ wch: 11 }))]; X.utils.book_append_sheet(wb, b, 'Stock par jour');
+    const o = X.utils.aoa_to_sheet([['Produit', ...done.map(c => c.id)], ...all().map(p => [p.name, ...done.map(c => c.entries?.[p.id]?.out || '')])]);
+    o['!cols'] = b['!cols']; X.utils.book_append_sheet(wb, o, 'Enlevé par jour');
     const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', name = 'Inventaire Beach Bar ' + today() + '.xlsx';
     const file = new File([X.write(wb, { bookType: 'xlsx', type: 'array' })], name, { type });
     if (/iPhone|iPad|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
@@ -281,16 +299,13 @@ async function exportXls() {
 
 /* ---------- Événements ---------- */
 const A = {
-  tab: (b, v) => { ui.v = v; render(); scrollTo(0, 0); }, cat: (b, v) => { ui.cat = v; ui.sub = ''; rInv(); }, sub: (b, v) => { ui.sub = v; rInv(); },
-  new: () => openProduct(null), edit: (b, v, id) => openProduct(id), bump: (b, v, id) => bump(id, +v),
-  start: openStart, go: (b, v) => go(v), stop,
-  cq: (b, v) => { readCv(); run.val = Math.max(0, run.val + +v); if (run.val < 0) run.val = 0; run.touched = true; $('cv').value = Math.floor(run.val); cSync(); },
-  cf: (b, v) => { readCv(); run.val = Math.floor(run.val) + +v; run.touched = true; cSync(); },
-  cok: countOk, cskip: () => { (run.skipped ??= new Set()).add(run.id); next(); },
-  cback: () => { const id = run.done.pop(); if (id) { show(id, true); run.touched = true; rCount(); } },
-  tok: thOk, tlater: next, tnever: () => { run.th = false; next(); },
-  rest: () => { const s = L.remaining(P.values(), countOf(run.day), run.scope).length ? run.scope : 'all'; Object.assign(run, { scope: s, skipped: null, done: [] }); next(); },
-  closeAnyway: () => { const f = { closedAt: Date.now(), closedBy: me }; const c = countOf(run.day); if (c) Object.assign(c, f); db.closeCount(run.day, { date: run.day, ...f }); stop(); toast('Comptage terminé'); },
+  tab: (b, v) => { ui.v = v; ui.sort = false; document.body.classList.remove('sorting'); render(); scrollTo(0, 0); }, cat: (b, v) => { ui.cat = v; ui.sub = ''; rInv(); }, sub: (b, v) => { ui.sub = v; rInv(); },
+  new: () => openProduct(null), edit: (b, v, id) => openProduct(id || sheet?.id), bump: (b, v, id) => bump(id, +v),
+  pad: (b, v, id) => openPad(id), pok: padOk, person: (b, v, id) => openPerson(id),
+  pq: (b, v) => { readCv(); sheet.val = Math.max(0, sheet.val + +v); $('cv').value = Math.floor(sheet.val); padSync(); },
+  pf: (b, v) => { readCv(); sheet.val = Math.floor(sheet.val) + +v; $('cv').value = Math.floor(sheet.val); padSync(); },
+  sort: () => { ui.sort = !ui.sort; ui.q = $('q').value = ''; document.body.classList.toggle('sorting', ui.sort); rInv(); if (!ui.sort) toast('Ordre enregistré pour toute l’équipe'); },
+  back: b => { const p = undo(b.closest('.ev').dataset.ids.split(' ')); if (sheet?.t === 'settings') $('mine').innerHTML = doneHtml(me, 'Rien pour l’instant.'); else if (sheet?.t === 'person') openPerson(sheet.id); if (p) toast(`Annulé. ${p.name} : ${fq(total(p))}`); },
   st: (b, v) => { const i = $(b.dataset.for); i.value = String(Math.max(0, (L.parseQ(i.value) ?? 0) + +v)).replace('.', ','); },
   copyOrd: () => copy(L.orderText(P.values()), 'Commande copiée'), deliver: openDeliver, dok: deliverOk,
   adopt: (b, v, id) => { const x = proposals().find(y => y.p.id === id); if (x) { db.setProduct(id, { ...x.s, set: true }); Object.assign(P.get(id), x.s, { set: true }); render(); } },
@@ -303,12 +318,11 @@ const A = {
   kick: (b, v, id) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } db.kick(id); b.closest('.row').remove(); },
   toast: () => { const f = toastAct; $('toast').hidden = true; toastAct = null; f?.(); },
 };
-function cSync() { document.querySelectorAll('.fracs button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === run.val - Math.floor(run.val))); $('cok').textContent = okLabel(false); }
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b, b.dataset.v, b.closest('[data-id]')?.dataset.id); });
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'pf') saveProduct(); if (e.target.id === 'ntf') sendNote(); if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (n) { me = n; mem.set('name', n); db.rename(n); closeSheet(); toast('Salut ' + n); } } });
-document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'cv') { run.touched = true; readCv(); cSync(); } });
+document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'cv') { readCv(); padSync(); } });
 document.addEventListener('focusin', e => { if (e.target.id === 'cv' || e.target.closest('.step')) e.target.select?.(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); if (e.key === 'Enter' && e.target.id === 'cv') { e.preventDefault(); countOk(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); if (e.key === 'Enter' && e.target.id === 'cv') { e.preventDefault(); padOk(); } });
 document.addEventListener('change', e => {
   if (e.target.id === 'pc') $('ps').innerHTML = opts(SUBS[e.target.value]);
   if (e.target.id === 'dadd' && e.target.value) { readDeliver(); sheet.items.set(e.target.value, 1); rDeliver(); }
@@ -317,7 +331,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('paste', e => { if (e.target.id === 'dpaste') setTimeout(() => e.target.dispatchEvent(new Event('change', { bubbles: true }))); });
 addEventListener('online', () => ready && render()); addEventListener('offline', () => ready && render());
-document.addEventListener('visibilitychange', () => { if (!document.hidden && ready && !run) render(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && ready) render(); });
 
 /* ---------- Ouverture ---------- */
 const gate = html => { $('gate').innerHTML = `<div class="gate"><img src="icons/logo.svg" alt="" width="88" height="88"><h1>Beach Bar</h1>${html}</div>`; $('gate').hidden = false; $('app').hidden = true; };
@@ -325,12 +339,12 @@ const standalone = () => matchMedia('(display-mode: standalone)').matches || nav
 
 function enter() {
   $('gate').hidden = true; $('gate').innerHTML = ''; $('app').hidden = false; render();
-  let t = 0; const soon = () => { clearTimeout(t); t = setTimeout(() => { if (run) { if (run.step === 'q' && !run.touched && document.activeElement?.id !== 'cv') { const p = P.get(run.id); if (p) { run.base = total(p); if (!run.done.includes(run.id)) run.val = total(p); } rCount(); } else if (run.step === 'end') rCount(); } render(); }, 30); };
+  let t = 0; const soon = () => { clearTimeout(t); t = setTimeout(render, 30); };
   db.onError(e => toast(e?.code === 'permission-denied' ? 'Refusé : tu n’es plus dans l’équipe.' : 'Une modification n’a pas pu être enregistrée.'));
   db.listen({
     products: (a, cached) => { if (cached && !a.length && !ready) return; P = new Map(a.map(p => [p.id, p])); ready = true; soon(); },
     counts: a => { C = a.sort((x, y) => (x.id < y.id ? -1 : 1)); soon(); },
-    deliveries: a => { D = a; soon(); }, notes: a => { N = a; soon(); }, members: a => { M = a; soon(); },
+    deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); $('toast').classList.add('top'); }, 150); }, notes: a => { N = a; soon(); }, members: a => { M = a; soon(); },
     status: s => { net = s; soon(); },
     lost: e => { if (e?.code === 'permission-denied') { mem.set('in', ''); boot('Tu n’es plus dans l’équipe. Demande le nouveau code.'); } },
   });
@@ -356,11 +370,11 @@ async function boot(msg) {
   };
 }
 
-/* Mise à jour : l'appli se remplace toute seule quand on la quitte des yeux, jamais pendant un comptage. */
+/* Mise à jour : l'appli se remplace toute seule quand on la quitte des yeux, jamais pendant une saisie. */
 function updates() {
   if (!('serviceWorker' in navigator)) return;
   let fresh = null, going = false; const had = !!navigator.serviceWorker.controller;
-  const apply = () => { if (fresh && document.hidden && !run && !sheet && !$('nt')?.value) fresh.postMessage('go'); };
+  const apply = () => { if (fresh && document.hidden && !sheet && !$('nt')?.value) fresh.postMessage('go'); };
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !going) { going = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js').then(r => {
     const look = w => w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) { fresh = w; apply(); } });

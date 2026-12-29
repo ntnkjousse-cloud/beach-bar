@@ -20,6 +20,7 @@ export async function open(seed) {
   const go = (...ops) => { ops.forEach(run); if (online) bc?.postMessage(ops); else queue.push(ops); emit(); };
   if (bc) bc.onmessage = e => { if (!online) return; e.data.forEach(run); emit(); };
   if (self.BB_TEST) self.BB_NET = v => { online = v; if (v) { queue.forEach(o => bc?.postMessage(o)); queue = []; } emit(); };
+  const touch = (day, pid, stock, inc, entry, out) => { const o = (D.counts.get(day)?.entries?.[pid]?.out || 0) + out; return [{ t: 'up', n: 'products', id: pid, v: stock, inc }, { t: 'merge', n: 'counts', id: day, v: { date: day, entries: { [pid]: out ? { ...entry, out: o } : entry } } }]; };
   if (seed) load(seed);
   return {
     demo: true, uid: () => uid, onError() {},
@@ -30,11 +31,11 @@ export async function open(seed) {
     listen(c) { cb = c; emit(); return () => { cb = null; }; },
     addProduct: (id, p) => go({ t: 'set', n: 'products', id, v: p }),
     setProduct: (id, v) => go({ t: 'up', n: 'products', id, v }),
-    bump: (id, inc, v) => go({ t: 'up', n: 'products', id, v, inc }),
+    ranks: r => go(...Object.entries(r).map(([id, rank]) => ({ t: 'up', n: 'products', id, v: { rank } }))),
     delProduct: id => go({ t: 'del', n: 'products', id }),
-    count: (day, pid, entry, stock) => go({ t: 'merge', n: 'counts', id: day, v: { date: day, entries: { [pid]: entry } } }, { t: 'up', n: 'products', id: pid, v: stock }),
-    closeCount: (day, v) => go({ t: 'merge', n: 'counts', id: day, v }),
-    deliver: (id, r) => go({ t: 'set', n: 'deliveries', id, v: r }, ...Object.entries(r.items).map(([pid, inc]) => ({ t: 'up', n: 'products', id: pid, v: { at: r.at, by: r.by }, inc }))),
+    move: (id, rec, ...x) => go({ t: 'set', n: 'deliveries', id, v: rec }, ...touch(rec.day, ...x)),
+    unmove: (id, day, ...x) => go({ t: 'del', n: 'deliveries', id }, ...touch(day, ...x)),
+    deliver: (id, r, entries) => go({ t: 'set', n: 'deliveries', id, v: r }, ...Object.entries(r.items).map(([pid, inc]) => ({ t: 'up', n: 'products', id: pid, v: { at: r.at, by: r.by }, inc })), ...(entries ? [{ t: 'merge', n: 'counts', id: r.day, v: { date: r.day, entries } }] : [])),
     undoDelivery: (id, r) => go({ t: 'del', n: 'deliveries', id }, ...Object.entries(r.items).map(([pid, q]) => ({ t: 'up', n: 'products', id: pid, v: {}, inc: -q }))),
     rename: name => go({ t: 'up', n: 'members', id: uid, v: { name } }),
     addNote: (id, v) => go({ t: 'set', n: 'notes', id, v }), delNote: id => go({ t: 'del', n: 'notes', id }), seen: t => go({ t: 'up', n: 'members', id: uid, v: { seen: t } }),

@@ -7,7 +7,7 @@ import {
   onSnapshot, getDocFromServer, runTransaction, writeBatch, setDoc, updateDoc, deleteDoc, increment,
 } from 'firebase/firestore';
 
-const COLS = { products: null, counts: ['date', 60], deliveries: ['at', 150], notes: ['at', 60], members: null };
+const COLS = { products: null, counts: ['date', 60], deliveries: ['at', 300], notes: ['at', 60], members: null };
 const late = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no({ code: 'unavailable' }), ms))]);
 
 // Avec un wifi qui rame, la vérification de session peut bloquer l'ouverture une minute.
@@ -33,6 +33,12 @@ export async function open(config) {
   let onErr = () => {};
   const send = p => { p.catch(e => onErr(e)); };
   const batch = f => { const b = writeBatch(db); f(b); send(b.commit()); };
+
+  const touch = (b, day, pid, stock, inc, entry, out) => {
+    b.update(at('products', pid), inc ? { ...stock, full: increment(inc) } : stock);
+    const e = out ? { ...entry, out: increment(out) } : entry;
+    if (Object.keys(e).length) b.set(at('counts', day), { date: day, entries: { [pid]: e } }, { merge: true });
+  };
 
   async function seed(s) {
     const jobs = [...(s.products || []).map(x => ['products', x]), ...(s.counts || []).map(x => ['counts', x])];
@@ -90,11 +96,12 @@ export async function open(config) {
 
     addProduct: (id, p) => send(setDoc(at('products', id), p)),
     setProduct: (id, v) => send(updateDoc(at('products', id), v)),
-    bump: (id, inc, v) => send(updateDoc(at('products', id), { ...v, full: increment(inc) })),
+    ranks: r => batch(b => { for (const id in r) b.update(at('products', id), { rank: r[id] }); }),
     delProduct: id => send(deleteDoc(at('products', id))),
-    count: (day, pid, entry, stock) => batch(b => { b.set(at('counts', day), { date: day, entries: { [pid]: entry } }, { merge: true }); b.update(at('products', pid), stock); }),
-    closeCount: (day, v) => send(setDoc(at('counts', day), { date: day, ...v }, { merge: true })),
-    deliver: (id, r) => batch(b => { b.set(at('deliveries', id), r); for (const [pid, q] of Object.entries(r.items)) b.update(at('products', pid), { full: increment(q), at: r.at, by: r.by }); }),
+    // Un mouvement : la trace, le stock et le chiffre du jour partent ensemble ou pas du tout.
+    move: (id, rec, pid, stock, inc, entry, out) => batch(b => { b.set(at('deliveries', id), rec); touch(b, rec.day, pid, stock, inc, entry, out); }),
+    unmove: (id, day, pid, stock, inc, entry, out) => batch(b => { b.delete(at('deliveries', id)); touch(b, day, pid, stock, inc, entry, out); }),
+    deliver: (id, r, entries) => batch(b => { b.set(at('deliveries', id), r); for (const [pid, q] of Object.entries(r.items)) b.update(at('products', pid), { full: increment(q), at: r.at, by: r.by }); if (entries) b.set(at('counts', r.day), { date: r.day, entries }, { merge: true }); }),
     undoDelivery: (id, r) => batch(b => { b.delete(at('deliveries', id)); for (const [pid, q] of Object.entries(r.items)) b.update(at('products', pid), { full: increment(-q) }); }),
     delCount: day => send(deleteDoc(at('counts', day))),
     addNote: (id, n) => send(setDoc(at('notes', id), n)),
