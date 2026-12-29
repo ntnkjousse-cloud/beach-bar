@@ -212,9 +212,9 @@ function openProduct(id) {
   <div class="f"><p class="lab">Et une entamée ? Il lui reste environ</p>${levels('po', +p.open || 0)}</div>
   <div class="two"><div class="f"><label for="pmin">Commander sous</label>${stepper('pmin', p.min)}</div><div class="f"><label for="ppar">Remonter à</label>${stepper('ppar', p.par)}</div></div>
   <div class="f"><label for="pn">Nom</label><input id="pn" value="${esc(p.name)}" autocomplete="off"></div>
-  <div class="two"><div class="f"><label for="pc">Catégorie</label><select id="pc"><option value="soft">Soft</option><option value="alcool"${p.cat === 'alcool' ? ' selected' : ''}>Alcool</option></select></div><div class="f"><label for="ps">Famille</label><select id="ps">${opts(SUBS[p.cat], p.sub)}</select></div></div>
+  <div class="two"><div class="f"><label for="pc">Catégorie</label><select id="pc">${Object.keys(CAT).map(k => `<option value="${k}"${p.cat === k ? ' selected' : ''}>${CAT[k]}</option>`).join('')}</select></div><div class="f"><label for="ps">Famille</label><select id="ps">${opts(SUBS[p.cat], p.sub)}</select></div></div>
   <div class="two"><div class="f"><label for="pfo">Format</label><input id="pfo" value="${esc(p.format)}" placeholder="70 cl, 1 L" autocomplete="off"></div><div class="f"><label for="ppl">Emplacement</label><input id="ppl" value="${esc(p.place)}" placeholder="Frigo, réserve" autocomplete="off"></div></div>
-  <button class="btn big full" type="submit">Enregistrer</button></form>${id ? '<p class="c"><button type="button" class="link" data-a="del">Supprimer ce produit</button></p>' : ''}`);
+  <button class="btn big full" type="submit">Enregistrer</button></form>${id ? '<p class="c"><button type="button" class="link" data-a="del">Supprimer ce produit</button></p>' : '<p class="c"><button type="button" class="link" data-a="list">Coller une liste de produits</button></p>'}`);
 }
 function saveProduct() {
   const name = $('pn').value.trim(), v = L.parseQ($('pq').value) ?? 0, q = v % 1 ? v : v + sheet.open, min = L.parseQ($('pmin').value), par = L.parseQ($('ppar').value);
@@ -224,9 +224,26 @@ function saveProduct() {
   const f = { name, cat: $('pc').value, sub: $('ps').value, format: $('pfo').value.trim(), place: $('ppl').value.trim(), min, par };
   if (!old || min !== old.min || par !== old.par) f.set = true;
   const d = old ? L.quarter(q - total(old)) : 0; if (!old) Object.assign(f, L.split(q), stamp());
-  if (old) { Object.assign(old, f); db.setProduct(sheet.id, f); if (d) move(sheet.id, d, 'c'); } else { const id = newId(name), p = { ...f, rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, p); }
+  if (old) { Object.assign(old, f); db.setProduct(sheet.id, L.toDb(f)); if (d) move(sheet.id, d, 'c'); } else { const id = newId(name), p = { ...f, rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, L.toDb(p)); }
   closeSheet(); render(); toast(name + ' enregistré');
 }
+/* Ajouter plusieurs produits d'un coup : on colle une liste, rien n'est écrit avant d'avoir vu le résultat */
+function openList() {
+  openSheet({ t: 'list', items: [] }, `<h2>Coller une liste</h2><button type="button" class="btn big full" data-a="lpaste">Coller ce que j’ai copié</button>
+  <textarea id="lt" rows="4" aria-label="Liste à ajouter" placeholder="# Rosé&#10;Nom du vin | 75 cl" style="margin-top:12px"></textarea><div id="lp"></div><p class="c"><button type="button" class="link" data-a="close">Fermer</button></p>`);
+}
+function listSync() {
+  const a = sheet.items = L.parseList($('lt').value, all()), n = a.filter(x => x.ok), dup = a.filter(x => x.dup), lost = a.filter(x => !x.sub && !x.dup);
+  $('lp').innerHTML = !a.length ? '' : `${n.length ? `<button type="button" class="btn full big" data-a="ladd">Ajouter ${n.length} produit${n.length > 1 ? 's' : ''}</button>` : ''}${group(n, x => x.sub, x => `<div class="li">${esc(x.name)}<span>${esc(x.format)}</span></div>`)}
+  ${dup.length ? `<p class="mut sm">Déjà dans le stock, je n’y touche pas : ${esc(dup.map(x => x.name).join(', '))}.</p>` : ''}${lost.length ? `<p class="mut sm">Famille inconnue, laissés de côté : ${esc(lost.map(x => x.name).join(', '))}.</p>` : ''}`;
+}
+function listAdd() {
+  const n = sheet.items.filter(x => x.ok), made = {}; let rank = 100;
+  for (const { name, format, cat, sub, min, par } of n) { const id = newId(name), p = { name, format, cat, sub, min, par, place: '', full: 0, open: 0, rank: rank++, set: false }; P.set(id, { ...p, id }); made[id] = L.toDb(p); }
+  db.addMany(made); closeSheet(); ui.cat = n[0].cat; ui.sub = ui.q = $('q').value = ''; ui.v = 'vInv'; render(); scrollTo(0, 0);
+  toast(`${n.length} produits ajoutés à 0`, 'Annuler', () => { for (const id in made) { P.delete(id); db.delProduct(id); } render(); });
+}
+
 /* Bouteille entamée : on touche le niveau qui ressemble le plus */
 const SHAPE = 'M9.5 2h5v8.5c0 2.6 4 4.2 4 8.5V35a3 3 0 0 1-3 3h-7a3 3 0 0 1-3-3V19c0-4.3 4-5.9 4-8.5z';
 const LEVEL = { 0: 'Aucune', 0.25: 'Un quart', 0.5: 'La moitié', 0.75: 'Presque pleine' };
@@ -319,6 +336,7 @@ const A = {
   pq: (b, v) => { readCv(); sheet.val = Math.max(0, sheet.val + +v); $('cv').value = Math.floor(sheet.val); padSync(); },
   pf: (b, v) => { readCv(); sheet.val = Math.floor(sheet.val) + +v; $('cv').value = Math.floor(sheet.val); padSync(); },
   po: (b, v) => { sheet.open = +v; b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); },
+  list: openList, ladd: listAdd, lpaste: async () => { try { $('lt').value = await navigator.clipboard.readText(); listSync(); } catch { $('lt').focus(); toast('Appuie longtemps dans la case, puis « Coller ».'); } },
   sort: () => { ui.sort = !ui.sort; ui.q = $('q').value = ''; document.body.classList.toggle('sorting', ui.sort); rInv(); if (!ui.sort) toast('Ordre enregistré pour toute l’équipe'); },
   back: b => { const p = undo(b.closest('.ev').dataset.ids.split(' ')); if (sheet?.t === 'settings') $('mine').innerHTML = doneHtml(me, 'Rien pour l’instant.'); else if (sheet?.t === 'person') openPerson(sheet.id); if (p) toast(`Annulé. ${p.name} : ${fq(total(p))}`); },
   st: (b, v) => { const i = $(b.dataset.for); i.value = String(Math.max(0, (L.parseQ(i.value) ?? 0) + +v)).replace('.', ','); },
@@ -334,7 +352,7 @@ const A = {
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b, b.dataset.v, b.closest('[data-id]')?.dataset.id); });
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'pf') saveProduct(); if (e.target.id === 'ntf') sendNote(); if (e.target.id === 'cf') setWord(); if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (n) { me = n; mem.set('name', n); db.rename(n); closeSheet(); toast('Salut ' + n); } } });
-document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'cv') { readCv(); padSync(); } });
+document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'lt') listSync(); if (e.target.id === 'cv') { readCv(); padSync(); } });
 document.addEventListener('focusin', e => { if (e.target.id === 'cv' || e.target.closest('.step')) e.target.select?.(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); if (e.key === 'Enter' && e.target.id === 'cv') { e.preventDefault(); padOk(); } });
 document.addEventListener('change', e => {
@@ -356,7 +374,7 @@ function enter() {
   let t = 0; const soon = () => { clearTimeout(t); t = setTimeout(render, 30); };
   db.onError(e => toast(e?.code === 'permission-denied' ? 'Refusé : tu n’es plus dans l’équipe.' : 'Une modification n’a pas pu être enregistrée.'));
   db.listen({
-    products: (a, cached) => { if (cached && !a.length && !ready) return; P = new Map(a.map(p => [p.id, p])); ready = true; soon(); },
+    products: (a, cached) => { if (cached && !a.length && !ready) return; P = new Map(a.map(p => [p.id, L.fromDb(p)])); ready = true; soon(); },
     counts: a => { C = a.sort((x, y) => (x.id < y.id ? -1 : 1)); soon(); },
     deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); $('toast').classList.add('top'); }, 150); }, notes: a => { N = a; soon(); }, members: a => { M = a; soon(); },
     status: s => { net = s; soon(); },

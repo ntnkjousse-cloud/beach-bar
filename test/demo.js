@@ -32,6 +32,7 @@ export async function open(seed) {
     addProduct: (id, p) => go({ t: 'set', n: 'products', id, v: p }),
     setProduct: (id, v) => go({ t: 'up', n: 'products', id, v }),
     ranks: r => go(...Object.entries(r).map(([id, rank]) => ({ t: 'up', n: 'products', id, v: { rank } }))),
+    addMany: m => go(...Object.entries(m).map(([id, v]) => ({ t: 'set', n: 'products', id, v }))),
     delProduct: id => go({ t: 'del', n: 'products', id }),
     move: (id, rec, ...x) => go({ t: 'set', n: 'deliveries', id, v: rec }, ...touch(rec.day, ...x)),
     unmove: (id, day, ...x) => go({ t: 'del', n: 'deliveries', id }, ...touch(day, ...x)),

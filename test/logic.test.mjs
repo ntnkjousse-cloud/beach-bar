@@ -57,3 +57,9 @@ test('mot de passe choisi', async () => {
   assert.deepEqual(await L.codeTries('abcd-2345'), ['ABCD2345', await L.phraseCode('abcd2345')]);
   assert.equal((await L.codeTries('douzelettres')).length, 2); assert.deepEqual(await L.codeTries('motdepassetest'), [c]);
 });
+test('liste collée et vins', () => {
+  const r = L.parseList('# Rosé\nRosé Test | 75 cl\ncranberry | 1 L\nVin rouge\nRouge Test\n# Inconnu\nX', P);
+  assert.deepEqual(r.map(x => [x.name, x.sub, x.format, x.ok]), [['Rosé Test', 'Rosé', '75 cl', true], ['cranberry', 'Rosé', '1 L', false], ['Rouge Test', 'Vin rouge', '', true], ['X', '', '', false]]);
+  assert.equal(L.toOrder({ full: 0, open: 0, min: 0, par: 0 }), 0);
+  assert.equal(L.toDb(L.fromDb({ cat: 'alcool', sub: 'Rosé' })).cat, 'alcool'); assert.equal(L.fromDb({ cat: 'alcool', sub: 'Rosé' }).cat, 'vin'); assert.equal(L.fromDb({ cat: 'alcool', sub: 'Gin' }).cat, 'alcool');
+});

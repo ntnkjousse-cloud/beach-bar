@@ -97,6 +97,7 @@ export async function open(config) {
     addProduct: (id, p) => send(setDoc(at('products', id), p)),
     setProduct: (id, v) => send(updateDoc(at('products', id), v)),
     ranks: r => batch(b => { for (const id in r) b.update(at('products', id), { rank: r[id] }); }),
+    addMany: m => batch(b => { for (const id in m) b.set(at('products', id), m[id]); }),
     delProduct: id => send(deleteDoc(at('products', id))),
     // Un mouvement : la trace, le stock et le chiffre du jour partent ensemble ou pas du tout.
     move: (id, rec, pid, stock, inc, entry, out) => batch(b => { b.set(at('deliveries', id), rec); touch(b, rec.day, pid, stock, inc, entry, out); }),

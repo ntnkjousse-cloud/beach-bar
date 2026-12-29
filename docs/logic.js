@@ -3,7 +3,26 @@ export const SUBS = {
   soft: ['Jus', 'Purées', 'Laits', 'Sodas', 'Sirops', 'Condiments'],
   alcool: ['Tequila', 'Rhum', 'Vodka', 'Gin', 'Whisky', 'Liqueurs'],
 };
-export const CAT = { soft: 'Soft', alcool: 'Alcool' };
+export const CAT = { soft: 'Soft', alcool: 'Alcool', vin: 'Vins' };
+SUBS.vin = ['Champagne', 'Prosecco', 'Rosé', 'Vin blanc', 'Vin rouge'];
+// La base ne connaît que « soft » et « alcool » : un vin y est un alcool, sa famille dit que c'est un vin.
+export const fromDb = p => (p.cat === 'alcool' && SUBS.vin.includes(p.sub) ? { ...p, cat: 'vin' } : p);
+export const toDb = p => (p.cat === 'vin' ? { ...p, cat: 'alcool' } : p);
+/* Liste collée : « # Famille », puis une ligne par produit « Nom | format ». */
+export function parseList(text, products) {
+  const seen = new Set(products.map(p => flat(p.name))), out = []; let cat = '', sub = '';
+  for (const raw of String(text).split('\n')) {
+    const l = raw.trim(); if (!l) continue;
+    const h = flat(l.replace(/^#/, '')), c = Object.keys(SUBS).find(k => SUBS[k].some(x => flat(x) === h));
+    if (c) { cat = c; sub = SUBS[c].find(x => flat(x) === h); continue; }
+    if (l[0] === '#') { cat = sub = ''; continue; }
+    const [name, format = ''] = l.split('|').map(x => x.trim()); if (!name) continue;
+    const k = flat(name), dup = seen.has(k); seen.add(k);
+    const [min, par] = cat === 'vin' ? [0, 0] : ['Jus', 'Laits', 'Sodas'].includes(sub) ? [3, 6] : [2, 4];
+    out.push({ name: name.slice(0, 80), format, cat, sub, min, par, dup, ok: !!sub && !dup });
+  }
+  return out;
+}
 
 export const norm = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -35,7 +54,7 @@ export function toOrder(p) {
   return Math.max(1, Math.ceil(target - total(p)));
 }
 export function sorted(products) {
-  const ci = c => (c === 'soft' ? 0 : 1), si = p => { const i = (SUBS[p.cat] || []).indexOf(p.sub); return i < 0 ? 99 : i; };
+  const ci = c => ['soft', 'alcool', 'vin'].indexOf(c), si = p => { const i = (SUBS[p.cat] || []).indexOf(p.sub); return i < 0 ? 99 : i; };
   return [...products].sort((a, b) => ci(a.cat) - ci(b.cat) || si(a) - si(b)
     || (a.rank ?? 999) - (b.rank ?? 999) || a.name.localeCompare(b.name, 'fr'));
 }
@@ -117,7 +136,7 @@ export function parseDelivery(text, products) {
 export function orderText(products, date = new Date()) {
   const items = sorted(products).filter(isLow);
   const block = c => { const a = items.filter(p => p.cat === c); return a.length ? '\n' + CAT[c].toUpperCase() + '\n' + a.map(p => `${toOrder(p)} x ${p.name}${p.format ? ' (' + p.format + ')' : ''}`).join('\n') + '\n' : ''; };
-  return ('Commande Beach Bar ' + date.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + '\n' + block('soft') + block('alcool')).trim();
+  return ('Commande Beach Bar ' + date.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + '\n' + block('soft') + block('alcool') + block('vin')).trim();
 }
 
 export const newCode = (n = 8) => {
