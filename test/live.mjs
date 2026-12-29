@@ -34,10 +34,10 @@ await A.ctx.setOffline(true); await A.click('#list [data-id=ananas] [data-a=bump
 ok(await until(A, () => !document.getElementById('net').hidden, null, 15000) != null, 'A affiche hors ligne'); await w(500); console.log('    ', await A.textContent('#net'));
 await A.close(); const A2 = await A.ctx.newPage(); A2.ctx = A.ctx; A2.on('pageerror', e => errs.push('A2 ' + e.message)); t = Date.now(); await A2.goto(URL).catch(e => ok(false, 'ouverture hors ligne', e.message));
 ok(await until(A2, isVal, ['ananas', '10'], 15000) != null, 'appli fermée puis rouverte sans réseau : le stock et les + sont là', await val(A2, 'ananas')); console.log('     ouverte en', Date.now() - t, 'ms');
-await A2.click('[data-a=start]'); await A2.click('[data-a=go][data-v=soft]'); await A2.click('#cok'); await A2.waitForSelector('[data-a=tok]'); await A2.click('[data-a=tok]'); await w(300); await A2.click('[data-a=stop]');
-ok((await A2.textContent('#morning')).includes('1 produit compté'), 'comptage possible sans réseau', await A2.textContent('#morning'));
+await A2.click('#list [data-id=tomate] .val'); await A2.fill('#cv', '9'); await A2.click('#pok'); ok(await val(A2, 'tomate') === '9', 'corriger un chiffre sans réseau');
 ok(await val(B, 'ananas') === '8', 'B n’a encore rien reçu');
-await A2.ctx.setOffline(false); d = await until(B, isVal, ['ananas', '10'], 40000); ok(d != null, 'au retour du réseau tout part chez B'); console.log('     délai', d, 'ms'); ok(await until(B, () => document.getElementById('morning').textContent.includes('Test A a commencé')) != null, 'B voit le comptage de A');
+await A2.ctx.setOffline(false); d = await until(B, isVal, ['ananas', '10'], 40000); ok(d != null, 'au retour du réseau tout part chez B'); console.log('     délai', d, 'ms'); ok(await until(B, isVal, ['tomate', '9']) != null, 'B voit la correction de A');
+await B.click('#list [data-id=tomate] .out'); ok(await until(A2, () => document.getElementById('toast').textContent.includes('Test B a enlevé 1 Tomate')) != null, 'A est prévenu quand B enlève', await A2.textContent('#toast'));
 // livraison
 await B.click('.tabs [data-v=vOrd]'); await B.click('[data-a=deliver]'); await B.evaluate(() => { const i = document.getElementById('dpaste'); i.value = 'Aperol : 6\nCranberry : 12'; i.dispatchEvent(new Event('change', { bubbles: true })); }); await B.click('[data-a=dok]');
 ok(await until(A2, isVal, ['cranberry', '36']) != null, 'livraison de B reçue chez A', await val(A2, 'cranberry')); await B.click('#toast button'); ok(await until(A2, isVal, ['cranberry', '24']) != null, 'livraison annulée');
