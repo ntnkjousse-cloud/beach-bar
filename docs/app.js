@@ -273,12 +273,19 @@ async function openSettings() {
   const owner = !!mineM()?.owner, outs = L.outBy(D, today());
   openSheet({ t: 'settings' }, `${headHtml(me)}<div id="mine">${doneHtml(me, 'Touche « − » dans Stock quand tu prends une bouteille : elle s’affiche ici et chez les autres.')}</div>
   <h3>L’équipe</h3>${M.filter(m => m.id !== db.uid()).map(m => `<div class="row" data-id="${esc(m.id)}"><button type="button" class="nm mate" data-a="person">${av(m.name)}<div>${esc(m.name)}<span>${outs.get(m.name) ? fq(outs.get(m.name)) + ' enlevée' + (outs.get(m.name) >= 2 ? 's' : '') + ' aujourd’hui' : 'Rien enlevé aujourd’hui'}</span></div></button>${owner ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('') || '<p class="mut sm">Personne d’autre pour l’instant.</p>'}
-  ${owner ? `<h3>Code d’équipe</h3><p class="code" id="code">…</p><div class="acts" style="margin-top:0"><button type="button" class="btn full" data-a="invite">Copier l’invitation</button><button type="button" class="btn" data-a="recode">Changer le code</button></div><p class="mut sm">Changer le code ne déconnecte personne. Pour quelqu’un qui part : retire-le, puis change le code.</p><h3>Ton code de responsable</h3><p class="code" id="acode">…</p><p class="mut sm">Garde-le pour toi. Si tu changes de téléphone, tape-le à la place du code d’équipe pour retrouver tes droits.</p>` : ''}
+  ${owner ? `<h3>Mot de passe de l’équipe</h3><form id="cf"><div class="tools" style="margin:6px 0 8px"><input id="code" aria-label="Mot de passe de l’équipe" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="…"><button class="btn" type="submit">Changer</button></div></form><button type="button" class="btn full big" data-a="invite">Copier l’invitation</button><p class="mut sm" style="margin-top:8px">Le changer ne déconnecte personne. Pour quelqu’un qui part : retire-le, puis change le mot de passe.</p><h3>Ton code de responsable</h3><p class="code" id="acode">…</p><p class="mut sm">Garde-le pour toi. Si tu changes de téléphone, tape-le à la place du mot de passe pour retrouver tes droits.</p>` : ''}
   <form id="nf" style="margin-top:18px"><div class="f"><label for="sn">Ton prénom</label><div class="tools" style="margin:0"><input id="sn" value="${esc(me)}" autocomplete="given-name"><button class="btn" type="submit">Changer</button></div></div></form>
   <button type="button" class="btn big" data-a="xls">Exporter en Excel</button><p class="c"><button type="button" class="link" data-a="close">Fermer</button></p>`);
-  if (owner) { try { const c = await db.codes(); if ($('code')) { $('code').textContent = sheet.code = c.team; $('acode').textContent = c.admin; } } catch { if ($('code')) $('code').textContent = $('acode').textContent = 'Il faut du réseau'; } }
+  if (owner) { try { const c = await db.codes(); const w = mem.get('word'), known = w && await L.phraseCode(w) === c.team ? w : c.team; if ($('code')) { $('code').value = sheet.code = known; $('acode').textContent = c.admin; } } catch { if ($('code')) { $('code').placeholder = $('acode').textContent = 'Il faut du réseau'; } } }
 }
-const invite = code => `Salut voici l'appli pour l'inventaire du bar.\n\n1. Ouvre ce lien : ${location.origin + location.pathname}\n2. Ajoute-la à ton écran d'accueil (Partager puis Sur l'écran d'accueil)\n3. Ouvre-la depuis l'icône et tape ce code : ${code}`;
+async function setWord() {
+  const w = $('code').value.trim(), b = $('cf').querySelector('button'); if (L.flat(w).length < 8) return toast('Mets au moins 8 lettres ou chiffres.');
+  if (w === sheet.code) return toast('C’est déjà celui-là.');
+  b.disabled = true;
+  try { await db.setCode(await L.phraseCode(w)); mem.set('word', w); if (sheet) sheet.code = w; toast('Mot de passe changé'); } catch { toast('Il faut du réseau pour le changer.'); }
+  b.disabled = false;
+}
+const invite = code => `Salut voici l'appli pour l'inventaire du bar.\n\n1. Ouvre ce lien : ${location.origin + location.pathname}\n2. Ajoute-la à ton écran d'accueil (Partager puis Sur l'écran d'accueil)\n3. Ouvre-la depuis l'icône et tape ce mot de passe : ${code}`;
 
 async function exportXls() {
   toast('Préparation du fichier…');
@@ -314,12 +321,11 @@ const A = {
   settings: openSettings, close: closeSheet, xls: exportXls,
   delNote: (b, v, id) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } N = N.filter(n => n.id !== id); db.delNote(id); rNote(); },
   invite: () => sheet.code && copy(invite(sheet.code), 'Invitation copiée'),
-  recode: async b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } const c = L.newCode(); try { await db.setCode(c); sheet.code = c; $('code').textContent = c; b.textContent = 'Changer le code'; b.dataset.sure = ''; toast('Nouveau code actif'); } catch { toast('Il faut du réseau pour changer le code.'); } },
   kick: (b, v, id) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } db.kick(id); b.closest('.row').remove(); },
   toast: () => { const f = toastAct; $('toast').hidden = true; toastAct = null; f?.(); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b, b.dataset.v, b.closest('[data-id]')?.dataset.id); });
-document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'pf') saveProduct(); if (e.target.id === 'ntf') sendNote(); if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (n) { me = n; mem.set('name', n); db.rename(n); closeSheet(); toast('Salut ' + n); } } });
+document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'pf') saveProduct(); if (e.target.id === 'ntf') sendNote(); if (e.target.id === 'cf') setWord(); if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (n) { me = n; mem.set('name', n); db.rename(n); closeSheet(); toast('Salut ' + n); } } });
 document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'cv') { readCv(); padSync(); } });
 document.addEventListener('focusin', e => { if (e.target.id === 'cv' || e.target.closest('.step')) e.target.select?.(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); if (e.key === 'Enter' && e.target.id === 'cv') { e.preventDefault(); padOk(); } });
@@ -346,7 +352,7 @@ function enter() {
     counts: a => { C = a.sort((x, y) => (x.id < y.id ? -1 : 1)); soon(); },
     deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); $('toast').classList.add('top'); }, 150); }, notes: a => { N = a; soon(); }, members: a => { M = a; soon(); },
     status: s => { net = s; soon(); },
-    lost: e => { if (e?.code === 'permission-denied') { mem.set('in', ''); boot('Tu n’es plus dans l’équipe. Demande le nouveau code.'); } },
+    lost: e => { if (e?.code === 'permission-denied') { mem.set('in', ''); boot('Tu n’es plus dans l’équipe. Demande le nouveau mot de passe.'); } },
   });
 }
 async function boot(msg) {
@@ -357,16 +363,19 @@ async function boot(msg) {
   if (mem.get('in') && db.uid()) return enter();
   gate('<p class="mut">Connexion…</p>');
   let exists; try { exists = await db.teamExists(); } catch { gate('<p>Il faut du réseau pour la première connexion.</p><button type="button" class="btn big full" id="again">Réessayer</button>'); $('again').onclick = () => boot(); return; }
-  gate(`<p>${esc(msg || (exists ? 'Tape le code que ton collègue t’a donné. Une seule fois.' : 'Première ouverture : crée l’équipe.'))}</p><form id="gf"><div class="f"><label for="gn">Ton prénom</label><input id="gn" value="${esc(me)}" autocomplete="given-name" required></div>
-  ${exists ? '<div class="f"><label for="gc">Code d’équipe</label><input id="gc" class="up" autocomplete="off" autocapitalize="characters" spellcheck="false" required></div>' : '<div class="f"><label for="gs">Stock à reprendre (fichier)</label><input id="gs" type="file" accept=".json,application/json"></div>'}
+  gate(`<p>${esc(msg || (exists ? 'Tape le mot de passe que ton collègue t’a donné. Une seule fois.' : 'Première ouverture : crée l’équipe.'))}</p><form id="gf"><div class="f"><label for="gn">Ton prénom</label><input id="gn" value="${esc(me)}" autocomplete="given-name" required></div>
+  ${exists ? '<div class="f"><label for="gc">Mot de passe de l’équipe</label><input id="gc" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>' : '<div class="f"><label for="gs">Stock à reprendre (fichier)</label><input id="gs" type="file" accept=".json,application/json"></div>'}
   <button class="btn big full" type="submit">${exists ? 'Entrer' : 'Créer l’équipe'}</button><p class="err" id="ge" role="alert"></p></form>`);
   $('gf').onsubmit = async e => {
     e.preventDefault(); const b = e.target.querySelector('[type=submit]'); b.disabled = true; $('ge').textContent = ''; me = $('gn').value.trim(); mem.set('name', me);
     try {
-      if (exists) await db.join(me, L.cleanCode($('gc').value));
+      if (exists) {
+        const tries = await L.codeTries($('gc').value);
+        for (const [i, c] of tries.entries()) { try { await db.join(me, c); break; } catch (x) { if (x?.code !== 'permission-denied' || i === tries.length - 1) throw x; } }
+      }
       else { const f = $('gs').files[0]; await db.create(me, { team: L.newCode(), admin: L.newCode(12) }, f ? JSON.parse(await f.text()) : null); }
       mem.set('in', '1'); navigator.storage?.persist?.(); enter();
-    } catch (x) { b.disabled = false; $('ge').textContent = x?.code === 'permission-denied' ? 'Ce code n’est pas le bon.' : x instanceof SyntaxError ? 'Ce fichier n’est pas un stock Beach Bar.' : 'Pas de réseau, réessaie.'; }
+    } catch (x) { b.disabled = false; $('ge').textContent = x?.code === 'permission-denied' ? 'Ce mot de passe n’est pas le bon.' : x instanceof SyntaxError ? 'Ce fichier n’est pas un stock Beach Bar.' : 'Pas de réseau, réessaie.'; }
   };
 }
 

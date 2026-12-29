@@ -124,4 +124,14 @@ export const newCode = (n = 8) => {
   const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', r = crypto.getRandomValues(new Uint32Array(n));
   return [...r].map(n => A[n % A.length]).join('');
 };
+// Un mot de passe choisi (majuscules, accents et espaces ignorés) devient un code de 8 caractères : c'est lui que la base compare.
+export const flat = s => norm(s).replace(/ /g, '');
+export async function phraseCode(s) {
+  const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('beach-bar:' + flat(s))));
+  return Array.from({ length: 8 }, (_, i) => A[(h[2 * i] * 256 + h[2 * i + 1]) % A.length]).join('');
+}
+// Ce que quelqu'un tape peut être un code tiré au hasard, un code de responsable ou un mot de passe choisi.
+export async function codeTries(s) {
+  const c = cleanCode(s); return [...(c.length === 8 || c.length === 12 ? [c] : []), await phraseCode(s)];
+}
 export const cleanCode = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');

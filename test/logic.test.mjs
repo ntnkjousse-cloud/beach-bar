@@ -50,3 +50,10 @@ test('codes', () => {
   assert.match(L.newCode(), /^[A-Z2-9]{8}$/); assert.match(L.newCode(12), /^[A-Z2-9]{12}$/);
   assert.equal(L.cleanCode(' abcd-23 45 '), 'ABCD2345');
 });
+
+test('mot de passe choisi', async () => {
+  const c = await L.phraseCode('motdepassetest'); assert.match(c, /^[A-Z2-9]{8}$/);
+  assert.equal(await L.phraseCode('Mot de Passé  test'), c); assert.notEqual(await L.phraseCode('motdepassetesu'), c);
+  assert.deepEqual(await L.codeTries('abcd-2345'), ['ABCD2345', await L.phraseCode('abcd2345')]);
+  assert.equal((await L.codeTries('douzelettres')).length, 2); assert.deepEqual(await L.codeTries('motdepassetest'), [c]);
+});

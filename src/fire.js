@@ -52,7 +52,7 @@ export async function open(config) {
   return {
     uid, onError(f) { onErr = f; }, seed,
     async teamExists() { await sign(); return (await late(getDocFromServer(at('public', 'team')), 15000)).exists(); },
-    // Un code de 12 caractères est celui d'un responsable : il voit et change les codes.
+    // Un code de 12 caractères est celui d'un responsable : il voit les codes et change le mot de passe.
     async join(name, code) {
       const id = await sign();
       await late(runTransaction(db, async t => {

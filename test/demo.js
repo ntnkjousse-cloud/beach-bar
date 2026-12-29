@@ -25,7 +25,7 @@ export async function open(seed) {
   return {
     demo: true, uid: () => uid, onError() {},
     teamExists: async () => D.code != null || !!self.BB_TEAM,
-    async join(name, code) { if (code !== (self.BB_TEAM || D.code)) throw { code: 'permission-denied' }; go({ t: 'set', n: 'members', id: uid, v: { name, at: Date.now() } }); },
+    async join(name, code) { if (code !== (localStorage.getItem('t.team') || self.BB_TEAM || D.code)) throw { code: 'permission-denied' }; go({ t: 'set', n: 'members', id: uid, v: { name, owner: !!self.BB_OWNER, at: Date.now() } }); },
     async create(name, codes, s) { D.code = codes.team; if (s) load(s); go({ t: 'set', n: 'members', id: uid, v: { name, owner: true, at: Date.now() } }); },
     async seed(s) { load(s); emit(); },
     listen(c) { cb = c; emit(); return () => { cb = null; }; },
@@ -39,6 +39,6 @@ export async function open(seed) {
     undoDelivery: (id, r) => go({ t: 'del', n: 'deliveries', id }, ...Object.entries(r.items).map(([pid, q]) => ({ t: 'up', n: 'products', id: pid, v: {}, inc: -q }))),
     rename: name => go({ t: 'up', n: 'members', id: uid, v: { name } }),
     addNote: (id, v) => go({ t: 'set', n: 'notes', id, v }), delNote: id => go({ t: 'del', n: 'notes', id }), seen: t => go({ t: 'up', n: 'members', id: uid, v: { seen: t } }),
-    codes: async () => ({ team: D.code || self.BB_TEAM || 'DEMO2345', admin: 'RESPONSABLE2' }), setCode: async c => { D.code = c; }, kick: id => go({ t: 'del', n: 'members', id }),
+    codes: async () => ({ team: D.code || self.BB_TEAM || 'DEMO2345', admin: 'RESPONSABLE2' }), setCode: async c => { D.code = self.BB_TEAM = c; localStorage.setItem('t.team', c); }, kick: id => go({ t: 'del', n: 'members', id }),
   };
 }
