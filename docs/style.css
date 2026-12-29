@@ -134,3 +134,4 @@ td.cat{color:var(--red);font-weight:600;padding-top:18px}
 #sortbar+#list .grp:first-child{margin-top:4px}
 #sortbar .btn{flex:none}
 .toast.top{bottom:auto;top:calc(var(--st) + 14px)}
+.fracs button{display:grid;justify-items:center;align-content:center;gap:5px;padding:9px 2px 8px;font-size:12.5px;line-height:1.15;font-weight:500;color:var(--ink)}.fracs svg{color:var(--red)}.fracs [aria-pressed=true]{background:var(--redbg);color:var(--ink);border:2px solid var(--red);padding:8px 1px 7px;font-weight:700}

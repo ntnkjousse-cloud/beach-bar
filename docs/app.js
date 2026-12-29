@@ -207,8 +207,9 @@ function closeSheet() { sheet = null; $('sheet').hidden = $('veil').hidden = tru
 const opts = (a, v) => a.map(x => `<option${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('');
 function openProduct(id) {
   const p = id ? P.get(id) : { name: '', cat: ui.cat, sub: ui.sub || SUBS[ui.cat][0], full: 0, open: 0, min: 2, par: 4 };
-  openSheet({ t: 'product', id }, `<h2>${id ? esc(p.name) : 'Nouveau produit'}</h2><form id="pf">
-  <div class="f"><label for="pq">En stock (3,5 marche aussi)</label>${stepper('pq', total(p))}</div>
+  openSheet({ t: 'product', id, open: +p.open || 0 }, `<h2>${id ? esc(p.name) : 'Nouveau produit'}</h2><form id="pf">
+  <div class="f"><label for="pq">Bouteilles pleines</label>${stepper('pq', Math.floor(total(p)))}</div>
+  <div class="f"><p class="lab">Et une entamée ? Il lui reste environ</p>${levels('po', +p.open || 0)}</div>
   <div class="two"><div class="f"><label for="pmin">Commander sous</label>${stepper('pmin', p.min)}</div><div class="f"><label for="ppar">Remonter à</label>${stepper('ppar', p.par)}</div></div>
   <div class="f"><label for="pn">Nom</label><input id="pn" value="${esc(p.name)}" autocomplete="off"></div>
   <div class="two"><div class="f"><label for="pc">Catégorie</label><select id="pc"><option value="soft">Soft</option><option value="alcool"${p.cat === 'alcool' ? ' selected' : ''}>Alcool</option></select></div><div class="f"><label for="ps">Famille</label><select id="ps">${opts(SUBS[p.cat], p.sub)}</select></div></div>
@@ -216,7 +217,7 @@ function openProduct(id) {
   <button class="btn big full" type="submit">Enregistrer</button></form>${id ? '<p class="c"><button type="button" class="link" data-a="del">Supprimer ce produit</button></p>' : ''}`);
 }
 function saveProduct() {
-  const name = $('pn').value.trim(), q = L.parseQ($('pq').value) ?? 0, min = L.parseQ($('pmin').value), par = L.parseQ($('ppar').value);
+  const name = $('pn').value.trim(), v = L.parseQ($('pq').value) ?? 0, q = v % 1 ? v : v + sheet.open, min = L.parseQ($('pmin').value), par = L.parseQ($('ppar').value);
   if (!name) return toast('Il manque le nom.');
   if (min != null && par != null && par < min) return toast('« Remonter à » doit être plus haut que « Commander sous ».');
   const old = sheet.id && P.get(sheet.id);
@@ -226,11 +227,17 @@ function saveProduct() {
   if (old) { Object.assign(old, f); db.setProduct(sheet.id, f); if (d) move(sheet.id, d, 'c'); } else { const id = newId(name), p = { ...f, rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, p); }
   closeSheet(); render(); toast(name + ' enregistré');
 }
+/* Bouteille entamée : on touche le niveau qui ressemble le plus */
+const SHAPE = 'M9.5 2h5v8.5c0 2.6 4 4.2 4 8.5V35a3 3 0 0 1-3 3h-7a3 3 0 0 1-3-3V19c0-4.3 4-5.9 4-8.5z';
+const LEVEL = { 0: 'Aucune', 0.25: 'Un quart', 0.5: 'La moitié', 0.75: 'Presque pleine' };
+const bottle = f => `<svg viewBox="0 0 24 40" width="27" height="45" aria-hidden="true"><clipPath id="b${f * 4}"><path d="${SHAPE}"/></clipPath>${f ? `<rect x="0" y="${38 - 27 * f}" width="24" height="40" fill="currentColor" opacity=".55" clip-path="url(#b${f * 4})"/>` : ''}<path d="${SHAPE}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"${f ? '' : ' stroke-dasharray="2.5 2.5" opacity=".6"'}/></svg>`;
+const levels = (act, v) => `<div class="fracs" role="group" aria-label="Bouteille entamée">${[0, .25, .5, .75].map(f => `<button type="button" data-a="${act}" data-v="${f}" aria-pressed="${f === v}">${bottle(f)}<span>${LEVEL[f]}</span></button>`).join('')}</div>`;
+
 /* Corriger un chiffre, dans l'ordre qu'on veut */
 function openPad(id) {
-  const p = P.get(id); if (!p) return; const v = total(p); openSheet({ t: 'pad', id, val: v }, `<h2>${esc(p.name)}</h2><p class="c mut sm">Il y en a combien, en vrai ?</p>
+  const p = P.get(id); if (!p) return; const v = total(p); openSheet({ t: 'pad', id, val: v }, `<h2>${esc(p.name)}</h2><p class="c mut sm">Combien de bouteilles pleines ?</p>
   <div class="bigstep"><button type="button" data-a="pq" data-v="-1" aria-label="Une de moins">−</button><input id="cv" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Bouteilles pleines" value="${Math.floor(v)}"><button type="button" data-a="pq" data-v="1" aria-label="Une de plus">+</button></div>
-  <p class="lab c" style="margin-bottom:8px">Bouteille entamée</p><div class="fracs">${[0, .25, .5, .75].map(f => `<button type="button" data-a="pf" data-v="${f}">${f ? fq(f) : 'Non'}</button>`).join('')}</div>
+  <p class="lab c" style="margin-bottom:8px">Et une entamée ? Il lui reste environ</p>${levels('pf', v - Math.floor(v))}
   <button type="button" class="btn big full" data-a="pok" id="pok" style="margin-top:18px"></button><p class="c"><button type="button" class="link" data-a="edit">Modifier la fiche</button></p>`); padSync();
 }
 function readCv() { const v = L.parseQ($('cv')?.value); if (v == null) return; const i = Math.floor(v), o = v - i; sheet.val = i + (o || sheet.val - Math.floor(sheet.val)); }
@@ -311,6 +318,7 @@ const A = {
   pad: (b, v, id) => openPad(id), pok: padOk, person: (b, v, id) => openPerson(id),
   pq: (b, v) => { readCv(); sheet.val = Math.max(0, sheet.val + +v); $('cv').value = Math.floor(sheet.val); padSync(); },
   pf: (b, v) => { readCv(); sheet.val = Math.floor(sheet.val) + +v; $('cv').value = Math.floor(sheet.val); padSync(); },
+  po: (b, v) => { sheet.open = +v; b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); },
   sort: () => { ui.sort = !ui.sort; ui.q = $('q').value = ''; document.body.classList.toggle('sorting', ui.sort); rInv(); if (!ui.sort) toast('Ordre enregistré pour toute l’équipe'); },
   back: b => { const p = undo(b.closest('.ev').dataset.ids.split(' ')); if (sheet?.t === 'settings') $('mine').innerHTML = doneHtml(me, 'Rien pour l’instant.'); else if (sheet?.t === 'person') openPerson(sheet.id); if (p) toast(`Annulé. ${p.name} : ${fq(total(p))}`); },
   st: (b, v) => { const i = $(b.dataset.for); i.value = String(Math.max(0, (L.parseQ(i.value) ?? 0) + +v)).replace('.', ','); },
