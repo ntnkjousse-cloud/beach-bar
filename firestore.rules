@@ -1,0 +1,81 @@
+rules_version = '2';
+// Personne ne lit ni n'écrit sans être entré avec le code d'équipe.
+// Les codes sont dans secret/codes, lisible seulement par un responsable.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signed() { return request.auth != null; }
+    function mine(uid) { return signed() && request.auth.uid == uid; }
+    function me() { return /databases/$(db)/documents/members/$(request.auth.uid); }
+    function member() { return signed() && exists(me()); }
+    function owner() { return signed() && exists(me()) && get(me()).data.owner == true; }
+    function team() { return /databases/$(db)/documents/public/team; }
+    function codes() { return getAfter(/databases/$(db)/documents/secret/codes).data; }
+    function typed() { return getAfter(/databases/$(db)/documents/joins/$(request.auth.uid)).data.code; }
+    function okCodes(c) {
+      return c.keys().hasOnly(['team', 'admin'])
+        && c.team is string && c.team.matches('^[A-Z0-9]{8}$')
+        && c.admin is string && c.admin.matches('^[A-Z0-9]{12}$');
+    }
+    function okName(d) { return d.name is string && d.name.size() > 0 && d.name.size() <= 40; }
+
+    // Sait-on si l'équipe existe ? Rien d'autre n'est visible de l'extérieur.
+    match /public/team {
+      allow get: if signed();
+      allow create: if signed() && !exists(/databases/$(db)/documents/secret/codes)
+        && existsAfter(/databases/$(db)/documents/secret/codes)
+        && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at is number;
+    }
+    match /secret/codes {
+      allow get: if owner();
+      allow create: if signed() && !exists(team()) && existsAfter(team()) && okCodes(request.resource.data);
+      allow update: if owner() && okCodes(request.resource.data);
+    }
+    // Le code tapé : écrit seulement s'il est bon, jamais relisible.
+    match /joins/{uid} {
+      allow create, update: if mine(uid) && request.resource.data.keys().hasOnly(['code'])
+        && (request.resource.data.code == codes().team || request.resource.data.code == codes().admin);
+    }
+    match /members/{uid} {
+      allow read: if member();
+      allow create, update: if mine(uid) && okName(request.resource.data)
+        && request.resource.data.keys().hasOnly(['name', 'owner', 'at', 'seen'])
+        && ((request.resource.data.owner == false && typed() == codes().team)
+          || (request.resource.data.owner == true && typed() == codes().admin));
+      allow update: if mine(uid) && okName(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'seen']);
+      allow delete: if owner() && !mine(uid);
+    }
+
+    match /products/{id} {
+      function okProduct(p) {
+        return p.keys().hasOnly(['name', 'cat', 'sub', 'format', 'place', 'full', 'open', 'min', 'par', 'rank', 'set', 'at', 'by', 'updatedAt'])
+          && p.name is string && p.name.size() > 0 && p.name.size() <= 80
+          && p.cat in ['soft', 'alcool'] && p.sub is string && p.sub.size() <= 40
+          && p.full is number && p.full >= -999 && p.full <= 9999
+          && p.open is number && p.open >= 0 && p.open < 1;
+      }
+      allow read, delete: if member();
+      allow create, update: if member() && okProduct(request.resource.data);
+    }
+    match /counts/{day} {
+      allow read: if member();
+      allow create, update: if member() && day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.date == day
+        && request.resource.data.keys().hasOnly(['date', 'entries', 'closedAt', 'closedBy', 'totals']);
+      allow delete: if owner();
+    }
+    match /deliveries/{id} {
+      allow read, delete: if member();
+      allow create: if member() && request.resource.data.keys().hasOnly(['day', 'items', 'at', 'by'])
+        && request.resource.data.items is map && request.resource.data.at is number;
+    }
+    match /notes/{id} {
+      allow read: if member();
+      allow create: if member() && request.resource.data.keys().hasOnly(['text', 'by', 'uid', 'at'])
+        && request.resource.data.uid == request.auth.uid && request.resource.data.at is number
+        && request.resource.data.text is string && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500;
+      allow delete: if member() && (resource.data.uid == request.auth.uid || owner());
+    }
+  }
+}
