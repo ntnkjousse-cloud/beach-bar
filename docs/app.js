@@ -372,8 +372,9 @@ function updates() {
 
 (async () => {
   try {
-    if (self.BB_TEST) { db = await (await import('./demo.js')).open(self.BB_SEED ? await (await fetch('seed.json')).json() : null); self.BB = { db, get P() { return P; }, get C() { return C; }, get D() { return D; }, get N() { return N; } }; }
+    if (self.BB_TEST) { db = await (await import('./demo.js')).open(self.BB_SEED ? await (await fetch('seed.json')).json() : null); }
     else { updates(); db = await (await import('./fire.js')).open(firebaseConfig); }
+    self.BB = { db, get P() { return P; }, get C() { return C; }, get D() { return D; }, get N() { return N; }, get M() { return M; } }; // pour les tests
     await boot();
   } catch (e) {
     console.error(e);

@@ -66,13 +66,13 @@ export async function open(config) {
     },
 
     listen(cb) {
-      const meta = {}; let shown = null, slow = 0;
+      const meta = {}; let shown = null, slow = 0, off = false;
       const status = () => {
         const all = Object.values(meta), pending = all.reduce((n, m) => n + m.pending, 0), cached = all.some(m => m.cached);
-        const tell = c => { const k = pending + '|' + c; if (k !== shown) { shown = k; cb.status({ pending, cached: c }); } };
+        const tell = c => { off = c; const k = pending + '|' + c; if (k !== shown) { shown = k; cb.status({ pending, cached: c }); } };
         clearTimeout(slow);
         // À l'ouverture, la copie du téléphone s'affiche une seconde avant le réseau : pas d'alerte pour ça.
-        if (cached) { if (shown?.endsWith('true')) tell(true); else { slow = setTimeout(() => tell(true), 5000); } } else tell(false);
+        if (cached && !off) { tell(false); slow = setTimeout(() => tell(true), 5000); } else tell(cached);
       };
       const stops = Object.entries(COLS).map(([n, o]) => onSnapshot(
         o ? query(collection(db, n), orderBy(o[0], 'desc'), limit(o[1])) : collection(db, n),
@@ -96,6 +96,7 @@ export async function open(config) {
     closeCount: (day, v) => send(setDoc(at('counts', day), { date: day, ...v }, { merge: true })),
     deliver: (id, r) => batch(b => { b.set(at('deliveries', id), r); for (const [pid, q] of Object.entries(r.items)) b.update(at('products', pid), { full: increment(q), at: r.at, by: r.by }); }),
     undoDelivery: (id, r) => batch(b => { b.delete(at('deliveries', id)); for (const [pid, q] of Object.entries(r.items)) b.update(at('products', pid), { full: increment(-q) }); }),
+    delCount: day => send(deleteDoc(at('counts', day))),
     addNote: (id, n) => send(setDoc(at('notes', id), n)),
     delNote: id => send(deleteDoc(at('notes', id))),
     seen: t => send(updateDoc(at('members', uid()), { seen: t })),
