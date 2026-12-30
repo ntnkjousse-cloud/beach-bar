@@ -90,7 +90,7 @@ td.cat{color:var(--red);font-weight:600;padding-top:18px}
 .fracs [aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .code{font-size:26px;font-weight:600;text-align:center;background:var(--bg);border:1px dashed var(--red);border-radius:12px;padding:12px;margin:6px 0 10px;user-select:all}
 
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + var(--sb));background:var(--ink);color:var(--bg);border-radius:12px;padding:10px 16px;display:flex;gap:14px;align-items:center;font-size:14px;z-index:30;width:max-content;max-width:calc(100% - 40px)}
+.toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--st) + 12px);background:var(--ink);color:var(--bg);border-radius:12px;padding:10px 16px;display:flex;gap:14px;align-items:center;font-size:14px;z-index:30;width:max-content;max-width:calc(100% - 40px)}
 .toast button{border:0;background:none;color:inherit;font-weight:700;text-decoration:underline;min-height:36px;padding:0}.toast button:empty{display:none}
 
 .bigstep{display:grid;grid-template-columns:76px minmax(0,1fr) 76px;gap:8px;align-items:center;margin:26px 0 22px}
@@ -119,8 +119,8 @@ td.cat{color:var(--red);font-weight:600;padding-top:18px}
 
 .av{width:32px;height:32px;border-radius:50%;display:inline-grid;place-items:center;flex:none;color:#fff;font-style:normal;font-weight:600;font-size:13px;line-height:1}
 .top .round{border:0;background:none}.top .av{width:44px;height:44px;font-size:16px}
-.day{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;width:100%;border:1px solid var(--line);background:var(--card);border-radius:14px;padding:9px 14px;margin-top:12px;min-height:50px;font-size:14px;color:var(--mut)}
-.day span{margin-inline-end:auto}.day b{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-weight:600;font-size:17px}.day .av{width:28px;height:28px;font-size:12px}
+.day{display:flex;overflow:hidden;align-items:center;gap:6px 12px;height:50px;width:100%;border:1px solid var(--line);background:var(--card);border-radius:14px;padding:9px 14px;margin-top:12px;min-height:50px;font-size:14px;color:var(--mut)}
+.day span{margin-inline-end:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.day b{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-weight:600;font-size:17px}.day .av{width:28px;height:28px;font-size:12px}
 .ctr .out{background:var(--red);border-color:var(--red);color:var(--on);font-weight:400;width:48px;height:48px}
 .flash{animation:flash 2.4s ease-out}@keyframes flash{0%,35%{background:var(--redbg);box-shadow:0 0 0 8px var(--redbg)}}
 .ev{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);min-height:56px}
@@ -133,6 +133,8 @@ td.cat{color:var(--red);font-weight:600;padding-top:18px}
 .lift{position:relative;z-index:3;background:var(--card);box-shadow:0 6px 18px rgb(0 0 0/.18);border-radius:10px}
 #sortbar+#list .grp:first-child{margin-top:4px}
 #sortbar .btn{flex:none}
-.toast.top{bottom:auto;top:calc(var(--st) + 14px)}
 .fracs button{display:grid;justify-items:center;align-content:center;gap:5px;padding:9px 2px 8px;font-size:12.5px;line-height:1.15;font-weight:500;color:var(--ink)}.fracs svg{color:var(--red)}.fracs [aria-pressed=true]{background:var(--redbg);color:var(--ink);border:2px solid var(--red);padding:8px 1px 7px;font-weight:700}
 #lp>.btn{margin-top:12px}.li{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-weight:500}.li span{color:var(--mut);font-size:14px;text-align:end;flex:none;max-width:50%}
+html{overflow-anchor:none}.ctr button,.step button{border-color:var(--mut)}.ctr .val{border-color:transparent}.ctr .out{border-color:var(--red)}
+.warn{border:1px solid var(--red);background:var(--redbg);border-radius:11px;padding:10px 12px;font-size:14px;margin:8px 0}.red{color:var(--red);font-weight:600;min-height:20px;margin:8px 0 0}
+.tip summary{min-height:44px;display:flex;align-items:center;color:var(--red);font-weight:600;cursor:pointer}

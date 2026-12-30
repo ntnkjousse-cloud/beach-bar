@@ -21,8 +21,10 @@ const newId = s => (L.norm(s).replace(/ /g, '-').slice(0, 30) || 'x') + '-' + Ma
 /* ---------- Messages ---------- */
 function toast(msg, label, act) {
   const t = $('toast'); t.firstElementChild.textContent = msg; t.lastElementChild.textContent = label || '';
-  toastAct = act || null; t.classList.remove('top'); t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, act ? 7000 : 3200);
+  toastAct = act || null; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, act ? 6000 : 3200);
 }
+// N'écrit que si le contenu a changé : un écran immobile ne perd pas l'appui en cours.
+const put = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; } };
 async function copy(text, msg) {
   try { await navigator.clipboard.writeText(text); toast(msg); } catch { toast('Copie refusée par le téléphone.'); }
 }
@@ -31,47 +33,54 @@ async function copy(text, msg) {
 const TONES = ['#B3253B', '#27304A', '#2F6B4F', '#1F6478', '#6B3E75', '#87560F'];
 const tone = name => { const i = [...M].sort((a, b) => a.at - b.at).findIndex(m => m.name === name); return TONES[(i < 0 ? [...String(name)].reduce((n, c) => n + c.charCodeAt(0), 0) : i) % TONES.length]; };
 const av = name => `<i class="av" style="background:${tone(name)}" aria-hidden="true">${esc([...String(name || '?')].slice(0, 2).join(''))}</i>`;
+// L'identifiant d'un mouvement finit par « .début-du-compte » : on retrouve la personne même si elle change de prénom.
+const tag = () => '.' + db.uid().slice(0, 6);
+const who = l => { const t = /\.(\w{4,6})(?:~|$)/.exec(l.id)?.[1]; return (t && M.find(m => m.id.startsWith(t))?.name) || l.by; };
 const btl = n => fq(n) + (n >= 2 ? ' bouteilles' : ' bouteille');
 
 /* ---------- Mouvements : tout ce qui change le stock laisse une trace visible par l'équipe ---------- */
 const own = new Set();
-function note(pid, s, q, out = 0) { // copie locale de la journée, sans attendre la base
+function apply(pid, d, out, s) { // copie locale, sans attendre la base ; renvoie ce qu'il faut envoyer
+  const p = P.get(pid), { inc, set } = L.shift(p, d), stock = { ...set, ...s }; p.full = (+p.full || 0) + inc; Object.assign(p, stock);
   let c = C.find(x => x.id === today()); if (!c) C.push(c = { id: today(), date: today(), entries: {} });
-  const e = (c.entries ??= {})[pid] ??= {}; Object.assign(e, { q }, s); if (out) e.out = (e.out || 0) + out;
+  const e = (c.entries ??= {})[pid] ??= {}; e.d = (e.d || 0) + d; if (out) e.out = (e.out || 0) + out;
+  return [pid, stock, inc, d, out];
 }
-function move(pid, d, k) {
-  const p = P.get(pid), s = stamp(), id = k + '_' + today() + '-' + Math.random().toString(36).slice(2, 8), rec = { day: today(), items: { [pid]: d }, ...s };
-  const whole = k !== 'c' && Number.isInteger(d), stock = whole ? s : { ...L.split(Math.max(0, total(p) + d)), ...s }, out = k === 's' ? -d : 0;
-  if (whole) p.full = (+p.full || 0) + d; Object.assign(p, stock); own.add(id); D.push({ ...rec, id }); note(pid, s, total(p), out);
-  db.move(id, rec, pid, stock, whole ? d : 0, { q: total(p), ...s }, out); return id;
+const freshId = k => (k ? k + '_' : '') + today() + '-' + Math.random().toString(36).slice(2, 8) + tag();
+function move(pid, d, k, id = freshId(k)) {
+  const s = stamp(), rec = { day: today(), items: { [pid]: d }, ...s };
+  own.add(id); D.push({ ...rec, id }); db.move(id, rec, ...apply(pid, d, L.outOf(k, d), s)); return id;
 }
 function undo(ids) {
   let last = null;
   for (const id of ids) {
-    const l = D.find(x => x.id === id); if (!l) continue;
-    const [pid, d] = Object.entries(l.items)[0], p = P.get(pid), k = L.kind(id), s = stamp(); D = D.filter(x => x !== l); if (!p) continue;
-    const whole = k !== 'c' && Number.isInteger(d), stock = whole ? s : { ...L.split(Math.max(0, total(p) - d)), ...s }, out = k === 's' ? d : 0;
-    if (whole) p.full = (+p.full || 0) - d; Object.assign(p, stock); if (l.day === today()) note(pid, s, total(p), out); last = p;
-    db.unmove(id, l.day, pid, stock, whole ? -d : 0, l.day === today() ? { q: total(p), ...s } : {}, out);
+    const l = D.find(x => x.id === id); if (!l || l.day !== today()) continue; D = D.filter(x => x !== l);
+    for (const [pid, d] of Object.entries(l.items)) { const p = P.get(pid); if (!p) continue; last = p; db.unmove(id, l.day, ...apply(pid, -d, -L.outOf(L.kind(id), d), stamp())); }
   }
   render(); return last;
+}
+// Mettre un produit à une valeur : l'écart se calcule sur le stock du moment, pas sur celui d'il y a cinq minutes.
+function setTo(pid, q) {
+  const p = P.get(pid), d = L.quarter(q - L.raw(p)); if (!d) return null;
+  return move(pid, d, d < 0 && d > -1 && !+p.open ? 'o' : 'c');
 }
 function bump(id, d) {
   const p = P.get(id); if (!p) return;
   if (d < 0) {
     if (total(p) <= 0) return toast('Il n’en reste plus.');
-    const m = move(id, +p.full >= 1 ? -1 : -p.open, 's'); render();
+    const m = +p.full >= 1 ? move(id, -1, 's') : move(id, -L.raw(p), 'f'); render();
     return toast(`${p.name} : reste ${fq(total(p))}`, 'Annuler', () => undo([m]));
   }
   // Un « + » juste après son propre « − » annule l'erreur au lieu d'ajouter une ligne.
   const slip = D.filter(l => own.has(l.id) && L.kind(l.id) === 's' && l.items[id] === -1 && Date.now() - l.at < 6e5).sort((a, b) => b.at - a.at)[0];
-  const m = slip ? null : move(id, 1, 'r'); if (slip) undo([slip.id]); else render();
+  const m = slip ? null : move(id, total(p) + 1 - L.raw(p), 'r'); if (slip) undo([slip.id]); else render();
   toast(`${p.name} : ${fq(total(P.get(id)))}`, m ? 'Annuler' : '', m ? () => undo([m]) : null);
 }
 const saying = g => {
   const n = P.get(g.pid)?.name || 'un produit supprimé';
-  return g.k === 's' ? `a enlevé ${fq(-g.q)} ${n}` : g.k === 'r' ? `a remis ${fq(g.q)} ${n}` : g.k === 'c' ? `a compté ${n}${g.q ? ` (${g.q > 0 ? '+' : '−'}${fq(Math.abs(g.q))})` : ''}`
-    : 'a noté une livraison : ' + Object.entries(g.items).map(([id, q]) => fq(q) + ' ' + (P.get(id)?.name || '?')).join(', ');
+  return g.k === 's' ? `a enlevé ${fq(-g.q)} ${n}` : g.k === 'r' ? `a ajouté ${fq(g.q)} ${n}` : g.k === 'f' ? `a fini la bouteille entamée de ${n}` : g.k === 'o' ? `a ouvert une bouteille de ${n}`
+    : g.k === 'c' ? `a compté ${n}${g.q ? ` (${g.q > 0 ? '+' : '−'}${fq(Math.abs(g.q))})` : ''}`
+    : 'a noté une livraison : ' + Object.entries(g.items).map(([id, q]) => fq(q) + ' ' + (P.get(id)?.name || 'produit supprimé')).join(', ');
 };
 /* Ce que les autres viennent de faire : la ligne s'allume et un message passe. */
 let known = null; const flash = new Map();
@@ -80,33 +89,33 @@ function news(a) {
   known = new Set([...(known || []), ...a.map(l => l.id)]); if (!live.length) return;
   for (const l of live) for (const pid in l.items) flash.set(pid, Date.now() + 2600);
   setTimeout(() => { for (const [k, t] of flash) if (t <= Date.now()) flash.delete(k); }, 2700);
-  return L.feed(a).find(g => g.src.some(l => live.includes(l)));
+  return L.feed(a, who).find(g => g.src.some(l => live.includes(l)));
 }
 
 /* ---------- Stock ---------- */
 function rowHtml(p) {
   const low = isLow(p), fresh = p.by && p.at && L.dayKey(new Date(p.at)) === today();
   const info = [p.format, p.place, p.by && p.at ? (fresh ? hour(p.at) : dShort(L.dayKey(new Date(p.at)))) + ', ' + p.by : ''].filter(Boolean).join(' · ');
-  return `<div class="row${low ? ' low' : ''}${flash.has(p.id) ? ' flash' : ''}" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}${info ? `<span>${esc(info)}</span>` : ''}${low ? `<em>Commander ${toOrder(p)}</em>` : ''}</button>
-  <div class="ctr"><button type="button" class="out" data-a="bump" data-v="-1" aria-label="Enlever une bouteille : ${esc(p.name)}">−</button><button type="button" class="val" data-a="pad" aria-label="${esc(p.name)} : ${fq(total(p))}. Toucher pour corriger">${fq(total(p))}</button><button type="button" data-a="bump" data-v="1" aria-label="Remettre une bouteille : ${esc(p.name)}">+</button></div></div>`;
+  return `<div class="row${low ? ' low' : ''}${flash.has(p.id) ? ' flash' : ''}" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}${info ? `<span>${esc(info)}</span>` : ''}${L.raw(p) < 0 ? '<em>À recompter</em>' : low ? `<em>Commander ${toOrder(p)}</em>` : ''}</button>
+  <div class="ctr"><button type="button" class="out" data-a="bump" data-v="-1" aria-label="Enlever une bouteille : ${esc(p.name)}">−</button><button type="button" class="val" data-a="pad" aria-label="${esc(p.name)} : ${fq(total(p))}. Toucher pour corriger">${fq(total(p))}</button><button type="button" data-a="bump" data-v="1" aria-label="Ajouter une bouteille : ${esc(p.name)}">+</button></div></div>`;
 }
 const group = (items, key, row) => {
   const g = new Map(); for (const p of items) { const k = key(p); g.has(k) ? g.get(k).push(p) : g.set(k, [p]); }
   return [...g].map(([k, a]) => `<div class="grp" data-g="${esc(k)}"><h2>${esc(k)}</h2>${a.map(row).join('')}</div>`).join('');
 };
 function rInv() {
-  const outs = [...L.outBy(D, today())].sort((a, b) => b[1] - a[1]);
-  $('day').innerHTML = outs.length && !ui.sort ? `<button type="button" class="day" data-a="tab" data-v="vHist"><span>Enlevé aujourd’hui</span>${outs.map(([n, q]) => `<b>${av(n)}${fq(q)}</b>`).join('')}</button>` : '';
+  const outs = [...L.outBy(D, today(), who)].sort((a, b) => b[1] - a[1]);
+  put($('day'), ui.sort ? '' : `<button type="button" class="day" data-a="tab" data-v="vHist"><span>Enlevé aujourd’hui</span>${outs.slice(0, 3).map(([n, q]) => `<b>${av(n)}${fq(q)}</b>`).join('') || '<b>0</b>'}</button>`);
   document.querySelectorAll('.seg [data-a=cat]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === ui.cat));
   const low = s => all().some(p => p.cat === ui.cat && (!s || p.sub === s) && isLow(p));
-  $('chips').innerHTML = ['', ...SUBS[ui.cat]].map(s => `<button type="button" data-a="sub" data-v="${esc(s)}" aria-pressed="${ui.sub === s}">${s || 'Tout'}${low(s) ? '<i aria-label="à commander">•</i>' : ''}</button>`).join('');
+  put($('chips'), ['', ...SUBS[ui.cat]].map(s => `<button type="button" data-a="sub" data-v="${esc(s)}" aria-pressed="${ui.sub === s}">${s || 'Tout'}${low(s) ? '<i aria-label="à commander">•</i>' : ''}</button>`).join(''));
   const q = L.norm(ui.q);
   const items = all().filter(p => (q ? L.norm(p.name).includes(q) : p.cat === ui.cat && (!ui.sub || p.sub === ui.sub)));
-  $('sortbar').innerHTML = ui.sort ? '<p>Tiens la poignée et glisse le produit à sa place.</p><button type="button" class="btn full" data-a="sort">Terminé</button>'
-    : items.length > 1 && !q ? '<button type="button" class="link" data-a="sort">Changer l’ordre</button>' : '';
-  $('list').innerHTML = !ready ? '<p class="state">Chargement du stock…</p>'
+  put($('sortbar'), ui.sort ? '<p>Tiens la poignée et glisse le produit à sa place.</p><button type="button" class="btn full" data-a="sort">Terminé</button>'
+    : items.length > 1 && !q ? '<button type="button" class="link" data-a="sort">Changer l’ordre</button>' : '');
+  put($('list'), !ready ? '<p class="state">Chargement du stock…</p>'
     : items.length ? group(items, p => (q ? CAT[p.cat] + ', ' : '') + p.sub, ui.sort ? p => `<div class="row drag" data-id="${esc(p.id)}"><div class="nm">${esc(p.name)}</div><button type="button" class="grip" aria-label="Déplacer ${esc(p.name)}. Flèches haut et bas au clavier"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 8h14M5 12h14M5 16h14"/></svg></button></div>` : rowHtml)
-    : `<p class="state">${q ? 'Aucun produit ne correspond.' : 'Rien ici pour l’instant.'}</p>`;
+    : `<p class="state">${q ? 'Aucun produit ne correspond.' : 'Rien ici pour l’instant.'}</p>`);
 }
 
 /* ---------- Ordre de la liste : on glisse, et l'équipe voit le même ordre ---------- */
@@ -138,30 +147,31 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------- À commander ---------- */
-const proposals = () => all().map(p => ({ p, u: L.usage(p.id, C) })).map(x => ({ ...x, s: L.suggest(x.p, x.u) })).filter(x => x.s);
+const proposals = () => all().map(p => ({ p, u: L.usage(p, C) })).map(x => ({ ...x, s: L.suggest(x.p, x.u) })).filter(x => x.s);
 function rOrd() {
-  const items = all().filter(isLow), unset = all().filter(p => !p.set).length, prop = proposals();
-  const recent = D.filter(l => L.kind(l.id) === 'l').sort((a, b) => b.at - a.at).slice(0, 3);
+  const items = all().filter(isLow), unset = all().filter(p => !p.set && +p.min > 0).length, prop = proposals(), zero = all().filter(p => total(p) <= 0 && !(+p.min > 0));
+  const recent = L.feed(D, who).filter(g => g.k === 'l').slice(0, 3);
   $('nOrd').textContent = items.length || '';
-  $('vOrd').innerHTML = `<div class="acts"><button type="button" class="btn full" data-a="copyOrd" ${items.length ? '' : 'disabled'}>Copier la commande</button><button type="button" class="btn" data-a="deliver">Livraison reçue</button></div>
-  ${items.length ? group(items, p => CAT[p.cat], p => `<div class="row low" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}<span>Reste ${fq(total(p))}, on remonte à ${fq(Math.max(+p.par || 0, +p.min))}${p.format ? ' · ' + esc(p.format) : ''}</span></button><div class="qty">${toOrder(p)}</div></div>`) : '<p class="state">Tout est au-dessus du seuil. Rien à commander.</p>'}
+  put($('vOrd'), `<div class="acts"><button type="button" class="btn full" data-a="copyOrd" ${items.length ? '' : 'disabled'}>Copier la commande</button><button type="button" class="btn" data-a="deliver">Livraison reçue</button></div>
+  ${items.length ? group(items, p => CAT[p.cat], p => `<div class="row low" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}<span>Reste ${fq(total(p))}, on remonte à ${fq(Math.max(+p.par || 0, +p.min))}${p.format ? ' · ' + esc(p.format) : ''}</span></button><div class="qty">${toOrder(p)}</div></div>`) : `<p class="state">${zero.length ? 'Rien sous un seuil, mais regarde les produits à 0 ci-dessous.' : 'Tout est au-dessus du seuil. Rien à commander.'}</p>`}
+  ${zero.length ? `<div class="tip"><h3>${pl(zero.length, 'produit', 'produits')} à 0, sans seuil</h3><p>Ils ne passeront jamais en commande tout seuls. Touche un produit pour mettre « Commander sous ».</p><details><summary>Voir la liste</summary>${zero.map(p => `<div class="row" data-id="${esc(p.id)}"><button type="button" class="nm" data-a="edit">${esc(p.name)}<span>${esc(p.sub)}</span></button></div>`).join('')}</details></div>` : ''}
   ${unset ? `<div class="tip"><h3>${unset > 1 ? unset + ' seuils pas encore réglés' : 'Un seuil pas encore réglé'}</h3><p>Pour ces produits, la quantité vient d’un chiffre par défaut. Touche un produit pour mettre le tien.</p></div>` : ''}
   ${prop.length ? `<div class="tip"><h3>${prop.length > 1 ? prop.length + ' seuils à ajuster' : 'Un seuil à ajuster'}</h3><p>D’après ce que vous consommez vraiment : 2 jours d’avance au minimum, 5 jours après commande.</p>${prop.slice(0, 6).map(({ p, u, s }) => `<div class="row" data-id="${esc(p.id)}"><div class="nm">${esc(p.name)}<span>${u.perDay.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} par jour. Mini ${fq(p.min)} → ${s.min}, idéal ${fq(p.par)} → ${s.par}</span></div><button type="button" class="btn" data-a="adopt">Adopter</button></div>`).join('')}${prop.length > 1 ? `<button type="button" class="link" data-a="adoptAll">Adopter les ${prop.length}</button>` : ''}</div>` : ''}
-  ${recent.length ? `<div class="grp"><h2>Dernières livraisons</h2>${recent.map(l => `<div class="row"><div class="nm">${dShort(l.day)}, ${hour(l.at)}<span>${esc(Object.entries(l.items).map(([id, q]) => fq(q) + ' ' + (P.get(id)?.name || '?')).join(', '))}. Noté par ${esc(l.by)}</span></div></div>`).join('')}</div>` : ''}`;
+  ${recent.length ? `<div class="grp"><h2>Dernières livraisons</h2>${recent.map(l => `<div class="row"><div class="nm">${dShort(l.day)}, ${hour(l.at)}<span>${esc(Object.entries(l.items).map(([id, q]) => fq(q) + ' ' + (P.get(id)?.name || 'produit supprimé')).join(', '))}. Noté par ${esc(l.by)}</span></div></div>`).join('')}</div>` : ''}`);
 }
 
 /* ---------- Journée ---------- */
-const evHtml = (g, who = true) => `<div class="ev" data-ids="${esc(g.src.map(l => l.id).join(' '))}">${who ? av(g.by) : ''}<p>${who ? `<b>${esc(g.by)}</b> ` : ''}${esc(who ? saying(g) : saying(g).replace(/^a /, '').replace(/^./, c => c.toUpperCase()))}<span>${hour(g.at)}</span></p>${g.k !== 'l' && g.day === today() && (g.by === me || mineM()?.owner) ? '<button type="button" class="link" data-a="back">Annuler</button>' : ''}</div>`;
+const evHtml = (g, who = true) => `<div class="ev" data-ids="${esc(g.src.map(l => l.id).join(' '))}">${who ? av(g.by) : ''}<p>${who ? `<b>${esc(g.by)}</b> ` : ''}${esc(who ? saying(g) : saying(g).replace(/^a /, '').replace(/^./, c => c.toUpperCase()))}<span>${hour(g.at)}</span></p>${g.day === today() && (g.by === me || mineM()?.owner) ? '<button type="button" class="link" data-a="back"' + (g.k === 'l' ? ' data-ask="1"' : '') + '>Annuler</button>' : ''}</div>`;
 const dayName = k => (k === today() ? 'Aujourd’hui' : new Date(k + 'T12:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }));
 function rHist() {
-  const f = L.feed(D), days = [...new Set(f.map(g => g.day))].slice(0, 2);
-  const ds = C.filter(c => c.id < today()).slice(-10).reverse(), items = all(), use = new Map(items.map(p => [p.id, L.usage(p.id, C).perDay])), anyUse = [...use.values()].some(x => x != null);
+  const f = L.feed(D, who), days = [...new Set(f.map(g => g.day))].slice(0, 2);
+  const ds = C.filter(c => c.id < today()).slice(-10).reverse(), items = all(), use = new Map(items.map(p => [p.id, L.usage(p, C).perDay])), anyUse = [...use.values()].some(x => x != null);
   let cat = '';
-  $('vHist').innerHTML = (days.length ? days.map(k => `<div class="grp"><h2>${esc(dayName(k))}</h2>${f.filter(g => g.day === k).map(g => evHtml(g)).join('')}</div>`).join('') : '<p class="state">Rien n’a bougé aujourd’hui.</p>')
+  put($('vHist'), (days.length ? days.map(k => `<div class="grp"><h2>${esc(dayName(k))}</h2>${f.filter(g => g.day === k).map(g => evHtml(g)).join('')}</div>`).join('') : '<p class="state">Rien n’a bougé aujourd’hui.</p>')
   + (ds.length ? `<div class="grp"><h2>Stock jour par jour</h2></div><div class="scroll"><table><thead><tr><th>Produit</th><th>Actuel</th>${anyUse ? '<th>Conso/jour</th>' : ''}${ds.map(c => `<th>${dShort(c.id)}</th>`).join('')}</tr></thead><tbody>${items.map(p => {
-    const v = L.byDay(p.id, C), head = p.cat !== cat ? `<tr><td class="cat">${CAT[cat = p.cat]}</td><td colspan="${ds.length + 1 + anyUse}"></td></tr>` : '';
-    return head + `<tr><td>${esc(p.name)}</td><td><b>${fq(total(p))}</b></td>${anyUse ? `<td>${use.get(p.id).toLocaleString('fr-FR', { maximumFractionDigits: 1 })}</td>` : ''}${ds.map((c, i) => { const q = v.get(c.id), w = ds[i + 1] ? v.get(ds[i + 1].id) : null; return q == null ? '<td>–</td>' : `<td class="${w == null || q === w ? '' : q < w ? 'dn' : 'up'}">${fq(q)}</td>`; }).join('')}</tr>`;
-  }).join('')}</tbody></table></div><div class="acts"><button type="button" class="btn" data-a="xls">Exporter en Excel</button></div>` : '');
+    const v = L.byDay(p, C), head = p.cat !== cat ? `<tr><td class="cat">${CAT[cat = p.cat]}</td><td colspan="${ds.length + 1 + anyUse}"></td></tr>` : '';
+    return head + `<tr><td>${esc(p.name)}</td><td><b>${fq(total(p))}</b></td>${anyUse ? `<td>${use.get(p.id)?.toLocaleString('fr-FR', { maximumFractionDigits: 1 }) ?? '–'}</td>` : ''}${ds.map((c, i) => { const q = v.get(c.id), w = ds[i + 1] ? v.get(ds[i + 1].id) : null; return q == null ? '<td>–</td>' : `<td class="${w == null || q === w ? '' : q < w ? 'dn' : 'up'}">${fq(q)}</td>`; }).join('')}</tr>`;
+  }).join('')}</tbody></table></div><div class="acts"><button type="button" class="btn" data-a="xls">Exporter en Excel</button></div>` : ''));
 }
 
 /* ---------- Mots à l'équipe ---------- */
@@ -172,13 +182,15 @@ const when = t => (L.dayKey(new Date(t)) === today() ? hour(t) : dShort(L.dayKey
 function rNote() {
   const u = db ? unread() : [], last = u.length ? u.reduce((a, b) => (a.at > b.at ? a : b)) : null;
   $('nNote').textContent = u.length || '';
-  $('word').innerHTML = last ? `<button type="button" class="word" data-a="tab" data-v="vNote"><b>${esc(last.by)}</b><span>${esc(last.text)}</span></button>` : '';
+  const top = $('list').getBoundingClientRect().top;
+  put($('word'), last ? `<button type="button" class="word" data-a="tab" data-v="vNote"><b>${esc(last.by)}</b><span>${esc(last.text)}</span></button>` : '');
+  if (ui.v === 'vInv') { const d = $('list').getBoundingClientRect().top - top; if (d) scrollBy(0, d); } // la liste ne bouge pas sous le doigt
   const box = $('notes'); if (!box) return;
   const list = [...N].sort((a, b) => b.at - a.at), own = !!mineM()?.owner;
-  box.innerHTML = list.length ? list.map(n => {
+  put(box, list.length ? list.map(n => {
     const by = M.filter(m => m.id !== n.uid && (m.seen || 0) >= n.at).map(m => m.name);
     return `<div class="msg" data-id="${esc(n.id)}"><p>${esc(n.text)}</p><div><span>${esc(n.by)}, ${when(n.at)}${by.length ? '. Vu par ' + esc(by.join(' et ')) : ''}</span>${n.uid === db.uid() || own ? '<button type="button" class="link" data-a="delNote">Effacer</button>' : ''}</div></div>`;
-  }).join('') : '<p class="state">Aucun mot pour l’instant. Écris ici ce que le prochain doit savoir.</p>';
+  }).join('') : '<p class="state">Aucun mot pour l’instant. Écris ici ce que le prochain doit savoir.</p>');
 }
 function readNotes() {
   if (ui.v !== 'vNote' || document.hidden || !unread().length) return;
@@ -197,7 +209,7 @@ function render() {
   const off = net.cached || navigator.onLine === false;
   $('net').hidden = !off;
   $('net').textContent = 'Hors ligne. ' + (net.pending ? pl(net.pending, 'changement en attente', 'changements en attente') + '.' : 'Tu peux continuer à compter.');
-  $('meAv').innerHTML = av(me); if (!ui.sort) rInv(); rOrd(); readNotes(); rNote(); if (ui.v === 'vHist') rHist();
+  $('meAv').innerHTML = av(me); if (!ui.sort) rInv(); rOrd(); readNotes(); rNote(); if (ui.v === 'vHist') rHist(); padLive();
 }
 
 /* ---------- Fiches ---------- */
@@ -207,11 +219,11 @@ function closeSheet() { sheet = null; $('sheet').hidden = $('veil').hidden = tru
 const opts = (a, v) => a.map(x => `<option${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('');
 function openProduct(id) {
   const p = id ? P.get(id) : { name: '', cat: ui.cat, sub: ui.sub || SUBS[ui.cat][0], full: 0, open: 0, min: 2, par: 4 };
-  openSheet({ t: 'product', id, open: +p.open || 0 }, `<h2>${id ? esc(p.name) : 'Nouveau produit'}</h2><form id="pf">
+  openSheet({ t: 'product', id, open: +p.open || 0, base: total(p), was: { ...p } }, `<h2>${id ? esc(p.name) : 'Nouveau produit'}</h2><form id="pf">
   <div class="f"><label for="pq">Bouteilles pleines</label>${stepper('pq', Math.floor(total(p)))}</div>
   <div class="f"><p class="lab">Et une entamée ? Il lui reste environ</p>${levels('po', +p.open || 0)}</div>
   <div class="two"><div class="f"><label for="pmin">Commander sous</label>${stepper('pmin', p.min)}</div><div class="f"><label for="ppar">Remonter à</label>${stepper('ppar', p.par)}</div></div>
-  <div class="f"><label for="pn">Nom</label><input id="pn" value="${esc(p.name)}" autocomplete="off"></div>
+  <div class="f"><label for="pn">Nom</label><input id="pn" value="${esc(p.name)}" maxlength="80" autocomplete="off"></div>
   <div class="two"><div class="f"><label for="pc">Catégorie</label><select id="pc">${Object.keys(CAT).map(k => `<option value="${k}"${p.cat === k ? ' selected' : ''}>${CAT[k]}</option>`).join('')}</select></div><div class="f"><label for="ps">Famille</label><select id="ps">${opts(SUBS[p.cat], p.sub)}</select></div></div>
   <div class="two"><div class="f"><label for="pfo">Format</label><input id="pfo" value="${esc(p.format)}" placeholder="70 cl, 1 L" autocomplete="off"></div><div class="f"><label for="ppl">Emplacement</label><input id="ppl" value="${esc(p.place)}" placeholder="Frigo, réserve" autocomplete="off"></div></div>
   <button class="btn big full" type="submit">Enregistrer</button></form>${id ? '<p class="c"><button type="button" class="link" data-a="del">Supprimer ce produit</button></p>' : '<p class="c"><button type="button" class="link" data-a="list">Coller une liste de produits</button></p>'}`);
@@ -220,11 +232,16 @@ function saveProduct() {
   const name = $('pn').value.trim(), v = L.parseQ($('pq').value) ?? 0, q = v % 1 ? v : v + sheet.open, min = L.parseQ($('pmin').value), par = L.parseQ($('ppar').value);
   if (!name) return toast('Il manque le nom.');
   if (min != null && par != null && par < min) return toast('« Remonter à » doit être plus haut que « Commander sous ».');
-  const old = sheet.id && P.get(sheet.id);
+  const old = sheet.id && P.get(sheet.id); if (sheet.id && !old) { closeSheet(); return toast('Ce produit vient d’être supprimé.'); }
+  if (all().some(p => p.id !== sheet.id && L.flat(p.name) === L.flat(name))) return toast(name + ' existe déjà.');
   const f = { name, cat: $('pc').value, sub: $('ps').value, format: $('pfo').value.trim(), place: $('ppl').value.trim(), min, par };
-  if (!old || min !== old.min || par !== old.par) f.set = true;
-  const d = old ? L.quarter(q - total(old)) : 0; if (!old) Object.assign(f, L.split(q), stamp());
-  if (old) { Object.assign(old, f); db.setProduct(sheet.id, L.toDb(f)); if (d) move(sheet.id, d, 'c'); } else { const id = newId(name), p = { ...f, rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, L.toDb(p)); }
+  if (!old || min !== sheet.was.min || par !== sheet.was.par) f.set = true;
+  if (old) {
+    // On n'envoie que ce qui a été changé ici, pour ne pas défaire ce que les autres ont fait pendant ce temps.
+    const id = sheet.id, v = Object.fromEntries(Object.entries(f).filter(([k, x]) => (x ?? '') !== (sheet.was[k] ?? ''))); if (v.sub) v.cat = f.cat;
+    if (Object.keys(v).length) { Object.assign(old, v); db.setProduct(id, L.toDb(v)); }
+    if (q !== sheet.base) setTo(id, q);
+  } else { const id = newId(name), p = { ...f, ...L.split(q), ...stamp(), updatedAt: Date.now(), rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, L.toDb(p)); }
   closeSheet(); render(); toast(name + ' enregistré');
 }
 /* Ajouter plusieurs produits d'un coup : on colle une liste, rien n'est écrit avant d'avoir vu le résultat */
@@ -239,7 +256,7 @@ function listSync() {
 }
 function listAdd() {
   const n = sheet.items.filter(x => x.ok), made = {}; let rank = 100;
-  for (const { name, format, cat, sub, min, par } of n) { const id = newId(name), p = { name, format, cat, sub, min, par, place: '', full: 0, open: 0, rank: rank++, set: false }; P.set(id, { ...p, id }); made[id] = L.toDb(p); }
+  for (const { name, format, cat, sub, min, par } of n) { const id = newId(name), p = { name, format, cat, sub, min, par, place: '', full: 0, open: 0, rank: rank++, set: false, updatedAt: Date.now() }; P.set(id, { ...p, id }); made[id] = L.toDb(p); }
   db.addMany(made); closeSheet(); ui.cat = n[0].cat; ui.sub = ui.q = $('q').value = ''; ui.v = 'vInv'; render(); scrollTo(0, 0);
   toast(`${n.length} produits ajoutés à 0`, 'Annuler', () => { for (const id in made) { P.delete(id); db.delProduct(id); } render(); });
 }
@@ -252,27 +269,36 @@ const levels = (act, v) => `<div class="fracs" role="group" aria-label="Bouteill
 
 /* Corriger un chiffre, dans l'ordre qu'on veut */
 function openPad(id) {
-  const p = P.get(id); if (!p) return; const v = total(p); openSheet({ t: 'pad', id, val: v }, `<h2>${esc(p.name)}</h2><p class="c mut sm">Combien de bouteilles pleines ?</p>
+  const p = P.get(id); if (!p) return; const v = total(p); openSheet({ t: 'pad', id, val: v, base: v, touched: false }, `<h2>${esc(p.name)}</h2><p class="c mut sm">Combien de bouteilles pleines ?</p>
   <div class="bigstep"><button type="button" data-a="pq" data-v="-1" aria-label="Une de moins">−</button><input id="cv" inputmode="decimal" enterkeyhint="done" autocomplete="off" aria-label="Bouteilles pleines" value="${Math.floor(v)}"><button type="button" data-a="pq" data-v="1" aria-label="Une de plus">+</button></div>
   <p class="lab c" style="margin-bottom:8px">Et une entamée ? Il lui reste environ</p>${levels('pf', v - Math.floor(v))}
-  <button type="button" class="btn big full" data-a="pok" id="pok" style="margin-top:18px"></button><p class="c"><button type="button" class="link" data-a="edit">Modifier la fiche</button></p>`); padSync();
+  <p class="c sm red" id="pw" role="status"></p><button type="button" class="btn big full" data-a="pok" id="pok" style="margin-top:18px"></button><p class="c"><button type="button" class="link" data-a="edit">Modifier la fiche</button></p>`); padSync();
 }
 function readCv() { const v = L.parseQ($('cv')?.value); if (v == null) return; const i = Math.floor(v), o = v - i; sheet.val = i + (o || sheet.val - Math.floor(sheet.val)); }
 function padSync() { document.querySelectorAll('.fracs button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === sheet.val - Math.floor(sheet.val))); $('pok').textContent = 'C’est bon, ' + fq(sheet.val); }
+// Pavé ouvert pendant qu'un collègue bouge le stock : il suit si on n'a rien touché, sinon il prévient.
+function padLive() {
+  if (sheet?.t !== 'pad') return; const p = P.get(sheet.id); if (!p) return closeSheet();
+  const v = total(p); if (v === sheet.base) return; sheet.base = v;
+  if (!sheet.touched) { sheet.val = v; $('cv').value = Math.floor(v); padSync(); } else $('pw').textContent = `${p.by || 'Quelqu’un'} vient de changer ce produit : ${fq(v)} dans le stock.`;
+}
 function padOk() {
-  readCv(); const { id, val } = sheet, p = P.get(id); closeSheet(); if (!p) return; const d = L.quarter(val - total(p));
-  if (d) { const m = move(id, d, 'c'); render(); return toast(`${p.name} : ${fq(val)}`, 'Annuler', () => undo([m])); }
-  const s = stamp(); Object.assign(p, s); db.setProduct(id, s); render(); toast(`${p.name} : ${fq(val)}, vérifié`);
+  readCv(); const { id, val, touched } = sheet, p = P.get(id); closeSheet(); if (!p) return;
+  const m = touched ? setTo(id, val) : null;
+  if (m) { render(); return toast(`${p.name} : ${fq(val)}`, 'Annuler', () => undo([m])); }
+  const s = stamp(); Object.assign(p, s); db.setProduct(id, s); render(); toast(`${p.name} : ${fq(total(p))}, vérifié`);
 }
 
 /* Livraison : pré-remplie avec la commande en cours, ou collée depuis le bon */
 function openDeliver() {
   const items = new Map(all().filter(isLow).map(p => [p.id, toOrder(p)]));
-  openSheet({ t: 'deliver', items, bad: [] }, ''); rDeliver();
+  openSheet({ t: 'deliver', items, bad: [], skipped: [] }, ''); rDeliver();
 }
 function rDeliver() {
-  const s = sheet, ids = L.sorted([...s.items.keys()].map(i => P.get(i)).filter(Boolean));
+  const s = sheet, already = L.feed(D, who).filter(g => g.k === 'l' && g.day === today()), ids = L.sorted([...s.items.keys()].map(i => P.get(i)).filter(Boolean));
   $('sheet').innerHTML = `<h2>Livraison reçue</h2><p class="c mut sm">${ids.length ? 'Corrige ce qui n’est pas arrivé, puis valide.' : 'Colle le bon ou ajoute les produits arrivés.'}</p>
+  ${already.length ? `<p class="warn">Déjà noté aujourd’hui : ${esc(already.map(g => `${hour(g.at)} par ${g.by}, ${pl(Object.keys(g.items).length, 'produit')}`).join(' ; '))}. Ne note pas deux fois le même bon.</p>` : ''}
+  ${s.skipped.length ? `<p class="warn">Lignes pas comprises, à ajouter à la main : ${esc(s.skipped.join(' ; '))}</p>` : ''}
   ${ids.map(p => `<div class="row" data-id="${esc(p.id)}"><div class="nm">${esc(p.name)}</div><div class="step" style="width:172px">${stepper('dl-' + p.id, s.items.get(p.id)).slice(18, -6)}</div></div>`).join('')}
   ${s.bad.map((b, i) => `<div class="row"><div class="nm">${esc(b.raw)}<em>Pas reconnu, ${fq(b.q)}</em></div><select data-bad="${i}" style="width:172px" aria-label="À quel produit correspond ${esc(b.raw)} ?"><option value="">Ignorer</option>${all().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></div>`).join('')}
   <div class="f" style="margin-top:14px"><label for="dadd">Ajouter un produit</label><select id="dadd"><option value="">Choisir…</option>${all().filter(p => !s.items.has(p.id)).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></div>
@@ -284,17 +310,17 @@ function deliverOk() {
   readDeliver();
   const items = Object.fromEntries([...sheet.items].filter(([id, q]) => q > 0 && P.has(id))), n = Object.keys(items).length;
   if (!n) return toast('Aucune quantité à ajouter.');
-  const id = today() + '-' + Math.random().toString(36).slice(2, 7), rec = { day: today(), items, ...stamp() };
-  own.add(id); db.deliver(id, rec, Object.fromEntries(Object.entries(items).map(([k, q]) => [k, { q: L.quarter(total(P.get(k)) + q), at: rec.at, by: me }]))); closeSheet(); toast(pl(n, 'produit ajouté', 'produits ajoutés') + ' au stock', 'Annuler', () => db.undoDelivery(id, rec));
+  const base = freshId(''), made = Object.entries(items).map(([pid, q]) => move(pid, q, 'l', base + '~' + pid));
+  closeSheet(); render(); toast(pl(n, 'produit ajouté', 'produits ajoutés') + ' au stock', 'Annuler', () => undo(made));
 }
 
 /* Profil : le sien, puis celui des autres */
-const mineToday = n => L.feed(D.filter(l => l.day === today() && l.by === n));
+const mineToday = n => L.feed(D.filter(l => l.day === today() && who(l) === n), who);
 const doneHtml = (n, none) => { const f = mineToday(n); return f.length ? f.map(g => evHtml(g, false)).join('') : `<p class="mut sm c">${none}</p>`; };
-const headHtml = n => `<div class="who">${av(n)}<h2>${esc(n)}</h2><p class="mut">${btl(L.outBy(D, today()).get(n) || 0)} enlevée${(L.outBy(D, today()).get(n) || 0) >= 2 ? 's' : ''} aujourd’hui</p></div>`;
+const headHtml = n => `<div class="who">${av(n)}<h2>${esc(n)}</h2><p class="mut">${btl((L.outBy(D, today(), who).get(n)) || 0)} enlevée${((L.outBy(D, today(), who).get(n)) || 0) >= 2 ? 's' : ''} aujourd’hui</p></div>`;
 function openPerson(id) { const m = M.find(x => x.id === id); if (m) openSheet({ t: 'person', id }, headHtml(m.name) + doneHtml(m.name, 'Rien pour l’instant.') + '<p class="c"><button type="button" class="link" data-a="settings">Retour</button></p>'); }
 async function openSettings() {
-  const owner = !!mineM()?.owner, outs = L.outBy(D, today());
+  const owner = !!mineM()?.owner, outs = L.outBy(D, today(), who);
   openSheet({ t: 'settings' }, `${headHtml(me)}<div id="mine">${doneHtml(me, 'Touche « − » dans Stock quand tu prends une bouteille : elle s’affiche ici et chez les autres.')}</div>
   <h3>L’équipe</h3>${M.filter(m => m.id !== db.uid()).map(m => `<div class="row" data-id="${esc(m.id)}"><button type="button" class="nm mate" data-a="person">${av(m.name)}<div>${esc(m.name)}<span>${outs.get(m.name) ? fq(outs.get(m.name)) + ' enlevée' + (outs.get(m.name) >= 2 ? 's' : '') + ' aujourd’hui' : 'Rien enlevé aujourd’hui'}</span></div></button>${owner ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('') || '<p class="mut sm">Personne d’autre pour l’instant.</p>'}
   ${owner ? `<h3>Mot de passe de l’équipe</h3><form id="cf"><div class="tools" style="margin:6px 0 8px"><input id="code" aria-label="Mot de passe de l’équipe" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="…"><button class="btn" type="submit">Changer</button></div></form><button type="button" class="btn full big" data-a="invite">Copier l’invitation</button><p class="mut sm" style="margin-top:8px">Le changer ne déconnecte personne. Pour quelqu’un qui part : retire-le, puis change le mot de passe.</p><h3>Ton code de responsable</h3><p class="code" id="acode">…</p><p class="mut sm">Garde-le pour toi. Si tu changes de téléphone, tape-le à la place du mot de passe pour retrouver tes droits.</p>` : ''}
@@ -315,9 +341,9 @@ async function exportXls() {
   toast('Préparation du fichier…');
   try {
     const X = await import('./vendor/xlsx.js'), wb = X.utils.book_new(), n = v => (v == null || v === '' ? '' : +v), done = C.slice(-60);
-    const a = X.utils.aoa_to_sheet([['Catégorie', 'Famille', 'Produit', 'Format', 'Emplacement', 'Stock', 'Commander sous', 'Remonter à', 'À commander', 'Conso par jour'], ...all().map(p => [CAT[p.cat], p.sub, p.name, p.format || '', p.place || '', total(p), n(p.min), n(p.par), toOrder(p) || '', L.usage(p.id, C).perDay ?? ''])]);
+    const a = X.utils.aoa_to_sheet([['Catégorie', 'Famille', 'Produit', 'Format', 'Emplacement', 'Stock', 'Commander sous', 'Remonter à', 'À commander', 'Conso par jour'], ...all().map(p => [CAT[p.cat], p.sub, p.name, p.format || '', p.place || '', total(p), n(p.min), n(p.par), toOrder(p) || '', L.usage(p, C).perDay ?? ''])]);
     a['!cols'] = [9, 11, 27, 13, 16, 8, 15, 12, 13, 14].map(wch => ({ wch })); X.utils.book_append_sheet(wb, a, 'Inventaire');
-    const b = X.utils.aoa_to_sheet([['Produit', ...done.map(c => c.id)], ...all().map(p => { const v = L.byDay(p.id, C); return [p.name, ...done.map(c => v.get(c.id) ?? '')]; })]);
+    const b = X.utils.aoa_to_sheet([['Produit', ...done.map(c => c.id)], ...all().map(p => { const v = L.byDay(p, C); return [p.name, ...done.map(c => v.get(c.id) ?? '')]; })]);
     b['!cols'] = [{ wch: 27 }, ...done.map(() => ({ wch: 11 }))]; X.utils.book_append_sheet(wb, b, 'Stock par jour');
     const o = X.utils.aoa_to_sheet([['Produit', ...done.map(c => c.id)], ...all().map(p => [p.name, ...done.map(c => c.entries?.[p.id]?.out || '')])]);
     o['!cols'] = b['!cols']; X.utils.book_append_sheet(wb, o, 'Enlevé par jour');
@@ -333,33 +359,33 @@ const A = {
   tab: (b, v) => { ui.v = v; ui.sort = false; document.body.classList.remove('sorting'); render(); scrollTo(0, 0); }, cat: (b, v) => { ui.cat = v; ui.sub = ''; rInv(); }, sub: (b, v) => { ui.sub = v; rInv(); },
   new: () => openProduct(null), edit: (b, v, id) => openProduct(id || sheet?.id), bump: (b, v, id) => bump(id, +v),
   pad: (b, v, id) => openPad(id), pok: padOk, person: (b, v, id) => openPerson(id),
-  pq: (b, v) => { readCv(); sheet.val = Math.max(0, sheet.val + +v); $('cv').value = Math.floor(sheet.val); padSync(); },
-  pf: (b, v) => { readCv(); sheet.val = Math.floor(sheet.val) + +v; $('cv').value = Math.floor(sheet.val); padSync(); },
-  po: (b, v) => { sheet.open = +v; b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); },
+  pq: (b, v) => { sheet.touched = true; readCv(); sheet.val = Math.max(0, sheet.val + +v); $('cv').value = Math.floor(sheet.val); padSync(); },
+  pf: (b, v) => { sheet.touched = true; readCv(); sheet.val = Math.floor(sheet.val) + +v; $('cv').value = Math.floor(sheet.val); padSync(); },
+  po: (b, v) => { sheet.open = +v; sheet.dirty = true; b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); },
   list: openList, ladd: listAdd, lpaste: async () => { try { $('lt').value = await navigator.clipboard.readText(); listSync(); } catch { $('lt').focus(); toast('Appuie longtemps dans la case, puis « Coller ».'); } },
   sort: () => { ui.sort = !ui.sort; ui.q = $('q').value = ''; document.body.classList.toggle('sorting', ui.sort); rInv(); if (!ui.sort) toast('Ordre enregistré pour toute l’équipe'); },
-  back: b => { const p = undo(b.closest('.ev').dataset.ids.split(' ')); if (sheet?.t === 'settings') $('mine').innerHTML = doneHtml(me, 'Rien pour l’instant.'); else if (sheet?.t === 'person') openPerson(sheet.id); if (p) toast(`Annulé. ${p.name} : ${fq(total(p))}`); },
-  st: (b, v) => { const i = $(b.dataset.for); i.value = String(Math.max(0, (L.parseQ(i.value) ?? 0) + +v)).replace('.', ','); },
+  back: b => { if (b.dataset.ask && !b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } const p = undo(b.closest('.ev').dataset.ids.split(' ')); if (sheet?.t === 'settings') $('mine').innerHTML = doneHtml(me, 'Rien pour l’instant.'); else if (sheet?.t === 'person') openPerson(sheet.id); if (p) toast(`Annulé. ${p.name} : ${fq(total(p))}`); },
+  st: (b, v) => { sheet.dirty = true; const i = $(b.dataset.for); i.value = String(Math.max(0, (L.parseQ(i.value) ?? 0) + +v)).replace('.', ','); },
   copyOrd: () => copy(L.orderText(P.values()), 'Commande copiée'), deliver: openDeliver, dok: deliverOk,
   adopt: (b, v, id) => { const x = proposals().find(y => y.p.id === id); if (x) { db.setProduct(id, { ...x.s, set: true }); Object.assign(P.get(id), x.s, { set: true }); render(); } },
   adoptAll: () => { for (const { p, s } of proposals()) { db.setProduct(p.id, { ...s, set: true }); Object.assign(P.get(p.id), s, { set: true }); } render(); toast('Seuils ajustés'); },
-  del: b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore pour supprimer'; return; } const p = P.get(sheet.id); db.delProduct(sheet.id); P.delete(sheet.id); closeSheet(); render(); toast((p?.name || 'Produit') + ' supprimé', 'Annuler', () => { const { id, ...r } = p; db.addProduct(id, r); }); },
-  settings: openSettings, close: closeSheet, xls: exportXls,
+  del: b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore pour supprimer'; return; } const p = P.get(sheet.id); db.delProduct(sheet.id); P.delete(sheet.id); closeSheet(); render(); toast((p?.name || 'Produit') + ' supprimé', 'Annuler', () => { const { id, ...r } = p; db.addProduct(id, L.toDb(r)); render(); }); },
+  settings: openSettings, close: b => { if (b?.id === 'veil' && sheet?.dirty) { sheet.dirty = false; return toast('Touche encore à côté pour abandonner ta saisie.'); } closeSheet(); }, xls: exportXls,
   delNote: (b, v, id) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } N = N.filter(n => n.id !== id); db.delNote(id); rNote(); },
   invite: () => sheet.code && copy(invite(sheet.code), 'Invitation copiée'),
   kick: (b, v, id) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } db.kick(id); b.closest('.row').remove(); },
   toast: () => { const f = toastAct; $('toast').hidden = true; toastAct = null; f?.(); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b, b.dataset.v, b.closest('[data-id]')?.dataset.id); });
-document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'pf') saveProduct(); if (e.target.id === 'ntf') sendNote(); if (e.target.id === 'cf') setWord(); if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (n) { me = n; mem.set('name', n); db.rename(n); closeSheet(); toast('Salut ' + n); } } });
-document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'lt') listSync(); if (e.target.id === 'cv') { readCv(); padSync(); } });
+document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'pf') saveProduct(); if (e.target.id === 'ntf') sendNote(); if (e.target.id === 'cf') setWord(); if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (n) { me = n; mem.set('name', n); db.rename(n); const m = mineM(); if (m) m.name = n; closeSheet(); render(); toast('Salut ' + n); } } });
+document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'lt') listSync(); if (e.target.id === 'cv') { sheet.touched = true; readCv(); padSync(); } if (sheet && e.target.closest('#sheet')) sheet.dirty = true; });
 document.addEventListener('focusin', e => { if (e.target.id === 'cv' || e.target.closest('.step')) e.target.select?.(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); if (e.key === 'Enter' && e.target.id === 'cv') { e.preventDefault(); padOk(); } });
 document.addEventListener('change', e => {
   if (e.target.id === 'pc') $('ps').innerHTML = opts(SUBS[e.target.value]);
   if (e.target.id === 'dadd' && e.target.value) { readDeliver(); sheet.items.set(e.target.value, 1); rDeliver(); }
   if (e.target.dataset.bad && e.target.value) { readDeliver(); const [b] = sheet.bad.splice(+e.target.dataset.bad, 1); sheet.items.set(e.target.value, (sheet.items.get(e.target.value) || 0) + b.q); rDeliver(); }
-  if (e.target.id === 'dpaste') { const r = L.parseDelivery(e.target.value, P.values()); if (!r.length) return toast('Je n’ai pas trouvé de quantité dans ce texte.'); sheet.items = new Map(); for (const x of r) if (x.id) sheet.items.set(x.id, (sheet.items.get(x.id) || 0) + x.q); sheet.bad = r.filter(x => !x.id); rDeliver(); }
+  if (e.target.id === 'dpaste') { const r = L.parseDelivery(e.target.value, P.values()); if (!r.length && !r.skipped.length) return toast('Je n’ai pas trouvé de quantité dans ce texte.'); sheet.dirty = true; sheet.skipped = r.skipped; if (r.length) sheet.items = new Map(); for (const x of r) if (x.id) sheet.items.set(x.id, (sheet.items.get(x.id) || 0) + x.q); sheet.bad = r.filter(x => !x.id); rDeliver(); }
 });
 document.addEventListener('paste', e => { if (e.target.id === 'dpaste') setTimeout(() => e.target.dispatchEvent(new Event('change', { bubbles: true }))); });
 addEventListener('online', () => ready && render()); addEventListener('offline', () => ready && render());
@@ -371,12 +397,16 @@ const standalone = () => matchMedia('(display-mode: standalone)').matches || nav
 
 function enter() {
   $('gate').hidden = true; $('gate').innerHTML = ''; $('app').hidden = false; render();
-  let t = 0; const soon = () => { clearTimeout(t); t = setTimeout(render, 30); };
-  db.onError(e => toast(e?.code === 'permission-denied' ? 'Refusé : tu n’es plus dans l’équipe.' : 'Une modification n’a pas pu être enregistrée.'));
+  // Rien n'est redessiné tant qu'un doigt est posé : l'appui irait sur la mauvaise ligne ou se perdrait.
+  let t = 0, held = 0, wait = false; const soon = () => { clearTimeout(t); t = setTimeout(() => { if (held) wait = true; else render(); }, 30); };
+  const free = () => { clearTimeout(held); held = 0; if (wait) { wait = false; soon(); } };
+  addEventListener('pointerdown', () => { clearTimeout(held); held = setTimeout(free, 4000); }, true);
+  for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { if (held) { clearTimeout(held); held = setTimeout(free, 60); } }, true);
+  db.onError(e => toast(e?.code === 'permission-denied' ? 'Une modification a été refusée. Vérifie le chiffre.' : 'Une modification n’a pas pu être enregistrée. Vérifie le chiffre.'));
   db.listen({
     products: (a, cached) => { if (cached && !a.length && !ready) return; P = new Map(a.map(p => [p.id, L.fromDb(p)])); ready = true; soon(); },
     counts: a => { C = a.sort((x, y) => (x.id < y.id ? -1 : 1)); soon(); },
-    deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); $('toast').classList.add('top'); }, 150); }, notes: a => { N = a; soon(); }, members: a => { M = a; soon(); },
+    deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); }, 150); }, notes: a => { N = a; soon(); }, members: a => { M = a; soon(); },
     status: s => { net = s; soon(); },
     lost: e => { if (e?.code === 'permission-denied') { mem.set('in', ''); boot('Tu n’es plus dans l’équipe. Demande le nouveau mot de passe.'); } },
   });

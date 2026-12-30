@@ -46,7 +46,14 @@ export const dShort = k => k.slice(8, 10) + '/' + k.slice(5, 7);
 export const hour = t => { const d = new Date(t); return d.getHours() + ' h ' + pad(d.getMinutes()); };
 const dayNum = k => Math.round(Date.UTC(+k.slice(0, 4), +k.slice(5, 7) - 1, +k.slice(8, 10)) / 864e5);
 
-export const total = p => quarter((+p.full || 0) + (+p.open || 0));
+// Le compte exact peut passer sous zéro si deux personnes prennent la même dernière bouteille sans réseau. On affiche alors 0.
+export const raw = p => quarter((+p.full || 0) + (+p.open || 0));
+export const total = p => Math.max(0, raw(p));
+/* Un changement s'envoie en écart, jamais en chiffre absolu : ce que font les autres pendant ce temps n'est pas écrasé. */
+export function shift(p, d) {
+  const q = quarter(raw(p) + d), full = Math.floor(q), open = quarter(q - full);
+  return { inc: full - (+p.full || 0), set: open === (+p.open || 0) ? {} : { open } };
+}
 export const isLow = p => p.min != null && total(p) < +p.min;
 export function toOrder(p) {
   if (!isLow(p)) return 0;
@@ -60,37 +67,52 @@ export function sorted(products) {
 }
 
 /* Mouvements de la journée. Ils sont rangés avec les livraisons et se reconnaissent à leur identifiant :
-   s_ = enlevé, r_ = remis, c_ = compté. Tout le reste est une vraie livraison. */
-export const kind = id => (/^[src]_/.test(id) ? id[0] : 'l');
+   s_ = enlevé, f_ = entamée finie, o_ = bouteille ouverte, r_ = ajouté, c_ = compté. Tout le reste est une livraison,
+   rangée produit par produit : « identifiant~produit ». */
+export const kind = id => (/^[srcof]_/.test(id) ? id[0] : 'l');
+// Bouteilles consommées : une pleine qui part, ou une pleine qu'on ouvre. Finir l'entamée ne recompte pas.
+export const outOf = (k, d) => (k === 's' && Number.isInteger(d) ? -d : k === 'o' ? 1 : 0);
 // Du plus récent au plus ancien. Trois touches de suite sur « − » font une seule ligne.
-export function feed(list) {
+export function feed(list, who = l => l.by) {
   const out = [];
   for (const l of [...list].sort((a, b) => b.at - a.at)) {
-    const k = kind(l.id), one = { k, by: l.by, day: l.day, at: l.at, first: l.at, src: [l] };
-    if (k === 'l') { out.push({ ...one, items: l.items }); continue; }
+    const k = kind(l.id), one = { k, by: who(l), day: l.day, at: l.at, first: l.at, src: [l] };
+    if (k === 'l') {
+      const base = l.id.split('~')[0], g = out.find(x => x.base === base);
+      if (g) { Object.assign(g.items, l.items); g.src.push(l); } else out.push({ ...one, base, items: { ...l.items } });
+      continue;
+    }
     const [pid, q] = Object.entries(l.items || {})[0] || []; if (!pid) continue;
-    const g = out.find(x => x.k === k && x.by === l.by && x.pid === pid && x.day === l.day && x.first - l.at < 6e5);
+    const g = out.find(x => x.k === k && x.by === one.by && x.pid === pid && x.day === l.day && x.first - l.at < 6e5);
     if (g) { g.q = quarter(g.q + q); g.first = l.at; g.src.push(l); } else out.push({ ...one, pid, q });
   }
   return out;
 }
 // Bouteilles enlevées par personne sur une journée
-export function outBy(list, day) {
+export function outBy(list, day, who = l => l.by) {
   const m = new Map();
-  for (const l of list) if (l.day === day && kind(l.id) === 's') m.set(l.by, quarter((m.get(l.by) || 0) - Object.values(l.items)[0]));
+  for (const l of list) if (l.day === day) { const o = outOf(kind(l.id), Object.values(l.items || {})[0]); if (o) m.set(who(l), (m.get(who(l)) || 0) + o); }
   return m;
 }
-// Stock d'un produit à la fin de chaque jour noté. Un jour sans changement garde la valeur d'avant.
-export function byDay(pid, counts) {
-  let q = null; const m = new Map();
-  for (const c of [...counts].sort((a, b) => (a.id < b.id ? -1 : 1))) { q = c.entries?.[pid]?.q ?? c.totals?.[pid] ?? q; m.set(c.id, q); }
+export const born = p => (p.updatedAt ? dayKey(new Date(p.updatedAt)) : ''); // jour de création, noté depuis le 30 décembre 2026
+/* Stock à la fin de chaque jour noté. Depuis NET, on remonte le temps à partir du stock actuel en retirant les écarts
+   de chaque jour : le tableau ne peut plus se fâcher avec le stock. Avant, on lit le chiffre écrit ce jour-là. */
+export const NET = '2026-12-30';
+export function byDay(p, counts) {
+  const days = [...counts].sort((a, b) => (a.id < b.id ? -1 : 1)), m = new Map(); let q = null, v = raw(p);
+  for (const c of days) { q = c.entries?.[p.id]?.q ?? c.totals?.[p.id] ?? q; m.set(c.id, q); }
+  for (const c of days.reverse()) {
+    if (c.id < NET) break;
+    const e = c.entries?.[p.id]; if (e?.q != null && e.d == null) v = e.q;
+    m.set(c.id, c.id < born(p) ? null : Math.max(0, quarter(v))); v -= e?.d || 0;
+  }
   return m;
 }
-/* Consommation réelle : ce qui a été enlevé avec « − », sur les jours où l'équipe s'en est servie. */
-export function usage(pid, counts, now = dayKey()) {
-  const days = counts.filter(c => c.id < now && Object.values(c.entries || {}).some(e => e.out > 0));
+/* Consommation réelle, sur les jours où l'équipe s'est servie de « − » et où le produit existait déjà. */
+export function usage(p, counts, now = dayKey()) {
+  const days = counts.filter(c => c.id < now && c.id >= born(p) && Object.values(c.entries || {}).some(e => e.out > 0));
   let used = 0, peak = 0;
-  for (const c of days) { const o = Math.max(0, +c.entries[pid]?.out || 0); used += o; peak = Math.max(peak, o); }
+  for (const c of days) { const o = Math.max(0, +c.entries[p.id]?.out || 0); used += o; peak = Math.max(peak, o); }
   return { perDay: days.length ? used / days.length : null, peak, days: days.length };
 }
 export const MIN_DAYS = 10;
@@ -103,20 +125,26 @@ export function suggest(p, u) {
   return min === +p.min && par === +p.par ? null : { min, par };
 }
 
-/* Bon de livraison collé : « Cranberry : 12 », « 12 x Cranberry (1 L) »… */
+/* Bon de livraison collé : « Cranberry : 12 », « 12 x Cranberry (1 L) »…
+   Dans le doute on ne devine pas : la ligne va dans « skipped » et s'affiche à l'écran. */
 const UNIT = /\b\d+([.,]\d+)?\s*(cl|ml|l|kg|g)\b/gi;
-const SMALL = new Set(['d', 'de', 'du', 'l', 'la', 'le', 'bouteille', 'bouteilles', 'brique', 'briques']);
+const PIECE = /\b(bt|bts|btl|btls|blles?|bouteilles?|briques?|unit[eé]s?|pi[eè]ces?|pcs?)\b\.?/gi;
+const SMALL = new Set(['d', 'de', 'du', 'l', 'la', 'le']);
 export function parseDelivery(text, products) {
-  const list = [...products], out = [];
-  for (const raw of String(text).split(/\r?\n|;/)) {
-    const line = raw.replace(/^[\s•*–-]+/, '').trim();
-    if (!line || /\d\s*\/\s*\d/.test(line)) continue;
-    const bare = line.replace(/\([^)]*\)/g, ' ').replace(UNIT, ' ').replace(/\s+/g, ' ').trim();
+  const list = [...products], out = []; out.skipped = [];
+  for (const row of String(text).split(/\r?\n|;/)) {
+    const line = row.replace(/^[\s•*–-]+/, '').trim();
+    if (!/[a-zA-ZÀ-ÿ]/.test(line) || /\d\s*\/\s*\d/.test(line)) continue;
+    const bare = line.replace(/\([^)]*\)/g, ' ').replace(/(\d+)\s*[x×]\s*\d+([.,]\d+)?\s*(cl|ml|l)\b/gi, '$1 ').replace(UNIT, ' ').replace(PIECE, ' ').replace(/\s+/g, ' ').trim();
+    const whole = norm(bare), tokens = whole.split(' ');
     let m = bare.match(/^\+?\s*(\d+(?:[.,]\d+)?)\s*(?:[x×]\s*|\s)(.*[a-zA-ZÀ-ÿ].*)$/), qty, name;
     if (m) { qty = m[1]; name = m[2]; }
     else if ((m = bare.match(/^(.*[a-zA-ZÀ-ÿ].*?)[\s:=+x×]+(\d+(?:[.,]\d+)?)$/))) { name = m[1]; qty = m[2]; }
-    else continue;
-    const q = parseQ(qty); if (!q) continue;
+    name = name?.replace(/\s*[x×]\s*$/i, '');
+    const q = parseQ(qty);
+    // Le nombre fait partie du nom (« Minuty 281 »), ressemble à un millésime, ou compte des cartons : on ne devine pas.
+    const inName = qty && list.some(p => { const w = norm(p.name).split(' '); return w.includes(qty) && tokens.length <= w.length && tokens.every(t => w.includes(t)); });
+    if (!q || q > 200 || inName || /\b(cartons?|caisses?|packs?|colis|cs)\b/i.test(bare)) { if (/\d/.test(line) || list.some(p => norm(p.name) === whole)) out.skipped.push(line); continue; }
     const k = norm(name);
     let hit = list.filter(p => norm(p.name) === k);
     if (!hit.length) {
