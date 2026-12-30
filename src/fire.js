@@ -7,7 +7,7 @@ import {
   onSnapshot, where, getDocFromServer, runTransaction, writeBatch, setDoc, updateDoc, deleteDoc, increment,
 } from 'firebase/firestore';
 
-const COLS = { products: null, counts: ['date', 45], deliveries: ['at', 800, () => where('at', '>=', new Date().setHours(-24, 0, 0, 0))], notes: ['at', 40], members: null };
+const COLS = { products: null, counts: ['date', 45], deliveries: ['at', 800, () => where('at', '>=', new Date().setHours(-72, 0, 0, 0))], notes: ['at', 40], members: null };
 const late = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no({ code: 'unavailable' }), ms))]);
 
 // Avec un wifi qui rame, la vérification de session peut bloquer l'ouverture une minute.
