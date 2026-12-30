@@ -56,9 +56,9 @@ test('consommation', () => {
 });
 test('bon collé : dans le doute, la ligne est montrée et pas devinée', () => {
   const Q = [...P, { id: 'm281', name: 'Minuty 281', cat: 'vin', sub: 'Rosé' }, { id: 'tom', name: 'Tomate', cat: 'soft', sub: 'Jus' }];
-  const r = L.parseDelivery('Orange x 6 bouteilles\nTomate 6 x 1L\nCranberry 12 bt\n6 Minuty 281\nMinuty 281 : 3\nMinuty 281\nBarra VU de Bandol 2023\nCranberry 2 cartons\nLivraison plage', Q);
+  const r = L.parseDelivery('Orange x 6 bouteilles\nTomate 6 x 1L\nCranberry 12 bt\n6 Minuty 281\nMinuty 281 : 3\nMinuty 281\nBarra VU de Bandol 2023\nCranberry 2 cartons\nCranberry 10/12\nCranberry (carton) 2\nBon du 29/12\nLivraison plage', Q);
   assert.deepEqual(r.map(x => [x.id, x.q]), [['or', 6], ['tom', 6], ['cran', 12], ['m281', 6], ['m281', 3]]);
-  assert.deepEqual(r.skipped, ['Minuty 281', 'Barra VU de Bandol 2023', 'Cranberry 2 cartons']);
+  assert.deepEqual(r.skipped, ['Minuty 281', 'Barra VU de Bandol 2023', 'Cranberry 2 cartons', 'Cranberry 10/12', 'Cranberry (carton) 2']);
 });
 test('codes', () => {
   assert.match(L.newCode(), /^[A-Z2-9]{8}$/); assert.match(L.newCode(12), /^[A-Z2-9]{12}$/);

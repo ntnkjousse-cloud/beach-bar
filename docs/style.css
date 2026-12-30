@@ -138,3 +138,4 @@ td.cat{color:var(--red);font-weight:600;padding-top:18px}
 html{overflow-anchor:none}.ctr button,.step button{border-color:var(--mut)}.ctr .val{border-color:transparent}.ctr .out{border-color:var(--red)}
 .warn{border:1px solid var(--red);background:var(--redbg);border-radius:11px;padding:10px 12px;font-size:14px;margin:8px 0}.red{color:var(--red);font-weight:600;min-height:20px;margin:8px 0 0}
 .tip summary{min-height:44px;display:flex;align-items:center;color:var(--red);font-weight:600;cursor:pointer}
+.nm{overflow-wrap:anywhere;hyphens:auto}

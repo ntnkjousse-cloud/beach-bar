@@ -6,7 +6,7 @@ export async function open(seed) {
   const uid = 'u' + Math.random().toString(36).slice(2, 8);
   let cb = null, online = true, queue = [];
   const bc = self.BroadcastChannel && self.BB_TEST ? new BroadcastChannel('bb') : null;
-  const list = n => [...D[n]].map(([id, v]) => ({ ...structuredClone(v), id }));
+  const list = n => [...D[n]].filter(([id]) => !id.startsWith('x_')).map(([id, v]) => ({ ...structuredClone(v), id }));
   const names = ['products', 'counts', 'deliveries', 'notes'];
   const emit = () => cb && queueMicrotask(() => { cb.status({ pending: queue.length, cached: !online }); names.forEach(n => cb[n](list(n), !online)); cb.members(list('members')); });
   // Même contrôle que firestore.rules : ce que la vraie base refuse, celle-ci le refuse aussi, lot par lot.
@@ -42,7 +42,7 @@ export async function open(seed) {
     addMany: m => go(...Object.entries(m).map(([id, v]) => ({ t: 'set', n: 'products', id, v }))),
     delProduct: id => go({ t: 'del', n: 'products', id }),
     move: (id, rec, ...x) => go({ t: 'set', n: 'deliveries', id, v: rec }, ...touch(rec.day, ...x)),
-    unmove: (id, day, ...x) => go({ t: 'del', n: 'deliveries', id }, ...touch(day, ...x)),
+    unmove: (id, day, ...x) => go({ t: 'del', n: 'deliveries', id }, { t: 'set', n: 'deliveries', id: 'x_' + id, v: { day, items: {}, at: x[1].at, by: x[1].by } }, ...touch(day, ...x)),
     deliver: (id, r) => { for (const [pid, q] of Object.entries(r.items)) go({ t: 'set', n: 'deliveries', id: id + '~' + pid, v: { ...r, items: { [pid]: q } } }, ...touch(r.day, pid, { at: r.at, by: r.by }, q, q, 0)); },
     rename: name => go({ t: 'up', n: 'members', id: uid, v: { name } }),
     addNote: (id, v) => go({ t: 'set', n: 'notes', id, v }), delNote: id => go({ t: 'del', n: 'notes', id }), seen: t => go({ t: 'up', n: 'members', id: uid, v: { seen: t } }),

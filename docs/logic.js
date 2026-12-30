@@ -134,7 +134,8 @@ export function parseDelivery(text, products) {
   const list = [...products], out = []; out.skipped = [];
   for (const row of String(text).split(/\r?\n|;/)) {
     const line = row.replace(/^[\s•*–-]+/, '').trim();
-    if (!/[a-zA-ZÀ-ÿ]/.test(line) || /\d\s*\/\s*\d/.test(line)) continue;
+    if (!/[a-zA-ZÀ-ÿ]/.test(line)) continue;
+    if (/\d\s*\/\s*\d/.test(line)) { if (!/^(bon|livraison|requis|date|le|du|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/i.test(line)) out.skipped.push(line); continue; }
     const bare = line.replace(/\([^)]*\)/g, ' ').replace(/(\d+)\s*[x×]\s*\d+([.,]\d+)?\s*(cl|ml|l)\b/gi, '$1 ').replace(UNIT, ' ').replace(PIECE, ' ').replace(/\s+/g, ' ').trim();
     const whole = norm(bare), tokens = whole.split(' ');
     let m = bare.match(/^\+?\s*(\d+(?:[.,]\d+)?)\s*(?:[x×]\s*|\s)(.*[a-zA-ZÀ-ÿ].*)$/), qty, name;
@@ -144,7 +145,7 @@ export function parseDelivery(text, products) {
     const q = parseQ(qty);
     // Le nombre fait partie du nom (« Minuty 281 »), ressemble à un millésime, ou compte des cartons : on ne devine pas.
     const inName = qty && list.some(p => { const w = norm(p.name).split(' '); return w.includes(qty) && tokens.length <= w.length && tokens.every(t => w.includes(t)); });
-    if (!q || q > 200 || inName || /\b(cartons?|caisses?|packs?|colis|cs)\b/i.test(bare)) { if (/\d/.test(line) || list.some(p => norm(p.name) === whole)) out.skipped.push(line); continue; }
+    if (!q || q > 200 || inName || /\b(cartons?|caisses?|packs?|colis|cs)\b/i.test(line)) { if (/\d/.test(line) || list.some(p => norm(p.name) === whole)) out.skipped.push(line); continue; }
     const k = norm(name);
     let hit = list.filter(p => norm(p.name) === k);
     if (!hit.length) {

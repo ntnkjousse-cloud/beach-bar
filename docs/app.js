@@ -72,7 +72,7 @@ function bump(id, d) {
     return toast(`${p.name} : reste ${fq(total(p))}`, 'Annuler', () => undo([m]));
   }
   // Un « + » juste après son propre « − » annule l'erreur au lieu d'ajouter une ligne.
-  const slip = D.filter(l => own.has(l.id) && L.kind(l.id) === 's' && l.items[id] === -1 && Date.now() - l.at < 6e5).sort((a, b) => b.at - a.at)[0];
+  const slip = D.filter(l => own.has(l.id) && l.day === today() && (L.kind(l.id) === 'f' || l.items[id] === -1 && L.kind(l.id) === 's') && l.items[id] && Date.now() - l.at < 6e5).sort((a, b) => b.at - a.at)[0];
   const m = slip ? null : move(id, total(p) + 1 - L.raw(p), 'r'); if (slip) undo([slip.id]); else render();
   toast(`${p.name} : ${fq(total(P.get(id)))}`, m ? 'Annuler' : '', m ? () => undo([m]) : null);
 }
@@ -182,9 +182,7 @@ const when = t => (L.dayKey(new Date(t)) === today() ? hour(t) : dShort(L.dayKey
 function rNote() {
   const u = db ? unread() : [], last = u.length ? u.reduce((a, b) => (a.at > b.at ? a : b)) : null;
   $('nNote').textContent = u.length || '';
-  const top = $('list').getBoundingClientRect().top;
   put($('word'), last ? `<button type="button" class="word" data-a="tab" data-v="vNote"><b>${esc(last.by)}</b><span>${esc(last.text)}</span></button>` : '');
-  if (ui.v === 'vInv') { const d = $('list').getBoundingClientRect().top - top; if (d) scrollBy(0, d); } // la liste ne bouge pas sous le doigt
   const box = $('notes'); if (!box) return;
   const list = [...N].sort((a, b) => b.at - a.at), own = !!mineM()?.owner;
   put(box, list.length ? list.map(n => {
@@ -202,14 +200,17 @@ function sendNote() {
   N.push({ ...n, id }); db.addNote(id, n); i.value = ''; rNote(); toast(navigator.onLine === false ? 'Ton mot partira au retour du réseau.' : 'Mot envoyé');
 }
 
+let shown = '';
 function render() {
+  const top = shown === ui.v && ui.v === 'vInv' ? $('list').getBoundingClientRect().top : null; shown = ui.v;
   $('today').textContent = new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
   for (const v of ['vInv', 'vOrd', 'vNote', 'vHist']) $(v).hidden = v !== ui.v;
   document.querySelectorAll('.tabs button').forEach(b => (b.dataset.v === ui.v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
   const off = net.cached || navigator.onLine === false;
-  $('net').hidden = !off;
-  $('net').textContent = 'Hors ligne. ' + (net.pending ? pl(net.pending, 'changement en attente', 'changements en attente') + '.' : 'Tu peux continuer à compter.');
+  $('net').hidden = !off && !net.slow;
+  $('net').textContent = !off ? pl(net.pending, 'changement pas encore envoyé', 'changements pas encore envoyés') + '. Garde l’appli ouverte.' : 'Hors ligne. ' + (net.pending ? pl(net.pending, 'changement en attente', 'changements en attente') + '.' : 'Tu peux continuer à compter.');
   $('meAv').innerHTML = av(me); if (!ui.sort) rInv(); rOrd(); readNotes(); rNote(); if (ui.v === 'vHist') rHist(); padLive();
+  if (top != null) { const d = $('list').getBoundingClientRect().top - top; if (d) scrollBy(0, d); } // un bandeau qui arrive ne décale pas la liste sous le doigt
 }
 
 /* ---------- Fiches ---------- */
@@ -234,13 +235,16 @@ function saveProduct() {
   if (min != null && par != null && par < min) return toast('« Remonter à » doit être plus haut que « Commander sous ».');
   const old = sheet.id && P.get(sheet.id); if (sheet.id && !old) { closeSheet(); return toast('Ce produit vient d’être supprimé.'); }
   if (all().some(p => p.id !== sheet.id && L.flat(p.name) === L.flat(name))) return toast(name + ' existe déjà.');
+  if (old && total(old) !== sheet.base && q !== sheet.base) {
+    sheet.base = total(old); return toast(`${old.by || 'Quelqu’un'} vient de changer ce produit : ${fq(sheet.base)} dans le stock. Vérifie ton chiffre et enregistre.`);
+  }
   const f = { name, cat: $('pc').value, sub: $('ps').value, format: $('pfo').value.trim(), place: $('ppl').value.trim(), min, par };
   if (!old || min !== sheet.was.min || par !== sheet.was.par) f.set = true;
   if (old) {
     // On n'envoie que ce qui a été changé ici, pour ne pas défaire ce que les autres ont fait pendant ce temps.
     const id = sheet.id, v = Object.fromEntries(Object.entries(f).filter(([k, x]) => (x ?? '') !== (sheet.was[k] ?? ''))); if (v.sub) v.cat = f.cat;
     if (Object.keys(v).length) { Object.assign(old, v); db.setProduct(id, L.toDb(v)); }
-    if (q !== sheet.base) setTo(id, q);
+    if (q !== sheet.base || L.raw(old) < 0) setTo(id, q);
   } else { const id = newId(name), p = { ...f, ...L.split(q), ...stamp(), updatedAt: Date.now(), rank: 999 }; P.set(id, { ...p, id }); db.addProduct(id, L.toDb(p)); }
   closeSheet(); render(); toast(name + ' enregistré');
 }
@@ -284,7 +288,7 @@ function padLive() {
 }
 function padOk() {
   readCv(); const { id, val, touched } = sheet, p = P.get(id); closeSheet(); if (!p) return;
-  const m = touched ? setTo(id, val) : null;
+  const m = touched || L.raw(p) < 0 ? setTo(id, val) : null;
   if (m) { render(); return toast(`${p.name} : ${fq(val)}`, 'Annuler', () => undo([m])); }
   const s = stamp(); Object.assign(p, s); db.setProduct(id, s); render(); toast(`${p.name} : ${fq(total(p))}, vérifié`);
 }
@@ -299,7 +303,7 @@ function rDeliver() {
   $('sheet').innerHTML = `<h2>Livraison reçue</h2><p class="c mut sm">${ids.length ? 'Corrige ce qui n’est pas arrivé, puis valide.' : 'Colle le bon ou ajoute les produits arrivés.'}</p>
   ${already.length ? `<p class="warn">Déjà noté aujourd’hui : ${esc(already.map(g => `${hour(g.at)} par ${g.by}, ${pl(Object.keys(g.items).length, 'produit')}`).join(' ; '))}. Ne note pas deux fois le même bon.</p>` : ''}
   ${s.skipped.length ? `<p class="warn">Lignes pas comprises, à ajouter à la main : ${esc(s.skipped.join(' ; '))}</p>` : ''}
-  ${ids.map(p => `<div class="row" data-id="${esc(p.id)}"><div class="nm">${esc(p.name)}</div><div class="step" style="width:172px">${stepper('dl-' + p.id, s.items.get(p.id)).slice(18, -6)}</div></div>`).join('')}
+  ${ids.map(p => `<div class="row" data-id="${esc(p.id)}"><div class="nm">${esc(p.name)}${s.from?.[p.id] ? `<em>Écrit « ${esc(s.from[p.id])} » sur le bon</em>` : ''}</div><div class="step" style="width:172px">${stepper('dl-' + p.id, s.items.get(p.id)).slice(18, -6)}</div></div>`).join('')}
   ${s.bad.map((b, i) => `<div class="row"><div class="nm">${esc(b.raw)}<em>Pas reconnu, ${fq(b.q)}</em></div><select data-bad="${i}" style="width:172px" aria-label="À quel produit correspond ${esc(b.raw)} ?"><option value="">Ignorer</option>${all().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></div>`).join('')}
   <div class="f" style="margin-top:14px"><label for="dadd">Ajouter un produit</label><select id="dadd"><option value="">Choisir…</option>${all().filter(p => !s.items.has(p.id)).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></div>
   <div class="f"><label for="dpaste">Ou coller le bon lu par Claude</label><textarea id="dpaste" rows="3" placeholder="12 x Cranberry"></textarea></div>
@@ -355,6 +359,11 @@ async function exportXls() {
 }
 
 /* ---------- Événements ---------- */
+// Geste qui efface : il faut toucher deux fois, et le bouton se désarme tout seul.
+function sure(b, text = 'Toucher encore') {
+  if (b.dataset.sure) return true;
+  const was = b.textContent; b.dataset.sure = 1; b.textContent = text; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = was; } }, 4000); return false;
+}
 const A = {
   tab: (b, v) => { ui.v = v; ui.sort = false; document.body.classList.remove('sorting'); render(); scrollTo(0, 0); }, cat: (b, v) => { ui.cat = v; ui.sub = ''; rInv(); }, sub: (b, v) => { ui.sub = v; rInv(); },
   new: () => openProduct(null), edit: (b, v, id) => openProduct(id || sheet?.id), bump: (b, v, id) => bump(id, +v),
@@ -364,16 +373,16 @@ const A = {
   po: (b, v) => { sheet.open = +v; sheet.dirty = true; b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); },
   list: openList, ladd: listAdd, lpaste: async () => { try { $('lt').value = await navigator.clipboard.readText(); listSync(); } catch { $('lt').focus(); toast('Appuie longtemps dans la case, puis « Coller ».'); } },
   sort: () => { ui.sort = !ui.sort; ui.q = $('q').value = ''; document.body.classList.toggle('sorting', ui.sort); rInv(); if (!ui.sort) toast('Ordre enregistré pour toute l’équipe'); },
-  back: b => { if (b.dataset.ask && !b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } const p = undo(b.closest('.ev').dataset.ids.split(' ')); if (sheet?.t === 'settings') $('mine').innerHTML = doneHtml(me, 'Rien pour l’instant.'); else if (sheet?.t === 'person') openPerson(sheet.id); if (p) toast(`Annulé. ${p.name} : ${fq(total(p))}`); },
+  back: b => { if (b.dataset.ask && !sure(b)) return; const p = undo(b.closest('.ev').dataset.ids.split(' ')); if (sheet?.t === 'settings') $('mine').innerHTML = doneHtml(me, 'Rien pour l’instant.'); else if (sheet?.t === 'person') openPerson(sheet.id); if (p) toast(`Annulé. ${p.name} : ${fq(total(p))}`); },
   st: (b, v) => { sheet.dirty = true; const i = $(b.dataset.for); i.value = String(Math.max(0, (L.parseQ(i.value) ?? 0) + +v)).replace('.', ','); },
   copyOrd: () => copy(L.orderText(P.values()), 'Commande copiée'), deliver: openDeliver, dok: deliverOk,
   adopt: (b, v, id) => { const x = proposals().find(y => y.p.id === id); if (x) { db.setProduct(id, { ...x.s, set: true }); Object.assign(P.get(id), x.s, { set: true }); render(); } },
   adoptAll: () => { for (const { p, s } of proposals()) { db.setProduct(p.id, { ...s, set: true }); Object.assign(P.get(p.id), s, { set: true }); } render(); toast('Seuils ajustés'); },
-  del: b => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore pour supprimer'; return; } const p = P.get(sheet.id); db.delProduct(sheet.id); P.delete(sheet.id); closeSheet(); render(); toast((p?.name || 'Produit') + ' supprimé', 'Annuler', () => { const { id, ...r } = p; db.addProduct(id, L.toDb(r)); render(); }); },
+  del: b => { if (!sure(b, 'Toucher encore pour supprimer')) return; const p = P.get(sheet.id); db.delProduct(sheet.id); P.delete(sheet.id); closeSheet(); render(); toast((p?.name || 'Produit') + ' supprimé', 'Annuler', () => { const { id, ...r } = p; db.addProduct(id, L.toDb(r)); render(); }); },
   settings: openSettings, close: b => { if (b?.id === 'veil' && sheet?.dirty) { sheet.dirty = false; return toast('Touche encore à côté pour abandonner ta saisie.'); } closeSheet(); }, xls: exportXls,
-  delNote: (b, v, id) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } N = N.filter(n => n.id !== id); db.delNote(id); rNote(); },
+  delNote: (b, v, id) => { if (!sure(b)) return; N = N.filter(n => n.id !== id); db.delNote(id); rNote(); },
   invite: () => sheet.code && copy(invite(sheet.code), 'Invitation copiée'),
-  kick: (b, v, id) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Toucher encore'; return; } db.kick(id); b.closest('.row').remove(); },
+  kick: (b, v, id) => { if (!sure(b)) return; db.kick(id); b.closest('.row').remove(); },
   toast: () => { const f = toastAct; $('toast').hidden = true; toastAct = null; f?.(); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b, b.dataset.v, b.closest('[data-id]')?.dataset.id); });
@@ -385,7 +394,7 @@ document.addEventListener('change', e => {
   if (e.target.id === 'pc') $('ps').innerHTML = opts(SUBS[e.target.value]);
   if (e.target.id === 'dadd' && e.target.value) { readDeliver(); sheet.items.set(e.target.value, 1); rDeliver(); }
   if (e.target.dataset.bad && e.target.value) { readDeliver(); const [b] = sheet.bad.splice(+e.target.dataset.bad, 1); sheet.items.set(e.target.value, (sheet.items.get(e.target.value) || 0) + b.q); rDeliver(); }
-  if (e.target.id === 'dpaste') { const r = L.parseDelivery(e.target.value, P.values()); if (!r.length && !r.skipped.length) return toast('Je n’ai pas trouvé de quantité dans ce texte.'); sheet.dirty = true; sheet.skipped = r.skipped; if (r.length) sheet.items = new Map(); for (const x of r) if (x.id) sheet.items.set(x.id, (sheet.items.get(x.id) || 0) + x.q); sheet.bad = r.filter(x => !x.id); rDeliver(); }
+  if (e.target.id === 'dpaste') { const r = L.parseDelivery(e.target.value, P.values()); if (!r.length && !r.skipped.length) return toast('Je n’ai pas trouvé de quantité dans ce texte.'); sheet.dirty = true; sheet.skipped = r.skipped; if (r.length) sheet.items = new Map(); sheet.from = {}; for (const x of r) if (x.id) { sheet.items.set(x.id, (sheet.items.get(x.id) || 0) + x.q); if (L.norm(x.raw) !== L.norm(P.get(x.id).name)) sheet.from[x.id] = x.raw; } sheet.bad = r.filter(x => !x.id); rDeliver(); }
 });
 document.addEventListener('paste', e => { if (e.target.id === 'dpaste') setTimeout(() => e.target.dispatchEvent(new Event('change', { bubbles: true }))); });
 addEventListener('online', () => ready && render()); addEventListener('offline', () => ready && render());
@@ -402,12 +411,16 @@ function enter() {
   const free = () => { clearTimeout(held); held = 0; if (wait) { wait = false; soon(); } };
   addEventListener('pointerdown', () => { clearTimeout(held); held = setTimeout(free, 4000); }, true);
   for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { if (held) { clearTimeout(held); held = setTimeout(free, 60); } }, true);
+  let lag = 0;
   db.onError(e => toast(e?.code === 'permission-denied' ? 'Une modification a été refusée. Vérifie le chiffre.' : 'Une modification n’a pas pu être enregistrée. Vérifie le chiffre.'));
   db.listen({
     products: (a, cached) => { if (cached && !a.length && !ready) return; P = new Map(a.map(p => [p.id, L.fromDb(p)])); ready = true; soon(); },
     counts: a => { C = a.sort((x, y) => (x.id < y.id ? -1 : 1)); soon(); },
     deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); }, 150); }, notes: a => { N = a; soon(); }, members: a => { M = a; soon(); },
-    status: s => { net = s; soon(); },
+    status: s => { // sur un wifi lent, rien ne dit que ça n'est pas parti : au bout de 5 secondes on prévient
+      const slow = net.slow && s.pending > 0; net = { ...s, slow }; clearTimeout(lag);
+      if (s.pending && !slow) lag = setTimeout(() => { net.slow = true; soon(); }, 5000); soon();
+    },
     lost: e => { if (e?.code === 'permission-denied') { mem.set('in', ''); boot('Tu n’es plus dans l’équipe. Demande le nouveau mot de passe.'); } },
   });
 }
