@@ -1,5 +1,6 @@
 import * as L from './logic.js';
 import { firebaseConfig } from './config.js';
+import * as F from './face.js';
 
 const { SUBS, CAT, fq, total, isLow, toOrder, hour, dShort } = L;
 const $ = id => document.getElementById(id);
@@ -326,20 +327,20 @@ function openPerson(id) { const m = M.find(x => x.id === id); if (m) openSheet({
 async function openSettings() {
   const owner = !!mineM()?.owner, outs = L.outBy(D, today(), who);
   openSheet({ t: 'settings' }, `${headHtml(me)}<div id="mine">${doneHtml(me, 'Touche « − » dans Stock quand tu prends une bouteille : elle s’affiche ici et chez les autres.')}</div>
-  <h3>L’équipe</h3>${M.filter(m => m.id !== db.uid()).map(m => `<div class="row" data-id="${esc(m.id)}"><button type="button" class="nm mate" data-a="person">${av(m.name)}<div>${esc(m.name)}<span>${outs.get(m.name) ? fq(outs.get(m.name)) + ' enlevée' + (outs.get(m.name) >= 2 ? 's' : '') + ' aujourd’hui' : 'Rien enlevé aujourd’hui'}</span></div></button>${owner ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('') || '<p class="mut sm">Personne d’autre pour l’instant.</p>'}
-  ${owner ? `<h3>Mot de passe de l’équipe</h3><form id="cf"><div class="tools" style="margin:6px 0 8px"><input id="code" aria-label="Mot de passe de l’équipe" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="…"><button class="btn" type="submit">Changer</button></div></form><button type="button" class="btn full big" data-a="invite">Copier l’invitation</button><p class="mut sm" style="margin-top:8px">Le changer ne déconnecte personne. Pour quelqu’un qui part : retire-le, puis change le mot de passe.</p><h3>Ton code de responsable</h3><p class="code" id="acode">…</p><p class="mut sm">Garde-le pour toi. Si tu changes de téléphone, tape-le à la place du mot de passe pour retrouver tes droits.</p>` : ''}
+  <h3>L’équipe</h3>${[...new Map(M.filter(m => m.id !== db.uid() && m.name !== me).map(m => [m.name, m])).values()].map(m => `<div class="row" data-id="${esc(m.id)}"><button type="button" class="nm mate" data-a="person">${av(m.name)}<div>${esc(m.name)}<span>${outs.get(m.name) ? fq(outs.get(m.name)) + ' enlevée' + (outs.get(m.name) >= 2 ? 's' : '') + ' aujourd’hui' : 'Rien enlevé aujourd’hui'}</span></div></button>${owner ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('') || '<p class="mut sm">Personne d’autre pour l’instant.</p>'}
+  ${owner ? `<h3>Mot de passe de l’équipe</h3><form id="cf"><div class="tools" style="margin:6px 0 8px"><input id="code" aria-label="Mot de passe de l’équipe" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="…"><button class="btn" type="submit">Changer</button></div></form><button type="button" class="btn full big" data-a="invite">Copier le message à épingler</button><p class="mut sm" style="margin-top:8px">Le lien fait entrer sans mot de passe : garde-le dans le groupe. Pour quelqu’un qui part : retire-le, change le mot de passe, puis épingle le nouveau message.</p><h3>Ton code de responsable</h3><p class="code" id="acode">…</p><p class="mut sm">Garde-le pour toi. Si tu changes de téléphone, tape-le à la place du mot de passe pour retrouver tes droits.</p>` : ''}
   <form id="nf" style="margin-top:18px"><div class="f"><label for="sn">Ton prénom</label><div class="tools" style="margin:0"><input id="sn" value="${esc(me)}" autocomplete="given-name"><button class="btn" type="submit">Changer</button></div></div></form>
   <button type="button" class="btn big" data-a="xls">Exporter en Excel</button><p class="c"><button type="button" class="link" data-a="close">Fermer</button></p>`);
-  if (owner) { try { const c = await db.codes(); const w = mem.get('word'), known = w && await L.phraseCode(w) === c.team ? w : c.team; if ($('code')) { $('code').value = sheet.code = known; $('acode').textContent = c.admin; } } catch { if ($('code')) { $('code').placeholder = $('acode').textContent = 'Il faut du réseau'; } } }
+  if (owner) { try { const c = await db.codes(); const w = mem.get('word'), known = w && await L.phraseCode(w) === c.team ? w : c.team; if ($('code')) { $('code').value = sheet.code = known; sheet.team = c.team; $('acode').textContent = c.admin; } } catch { if ($('code')) { $('code').placeholder = $('acode').textContent = 'Il faut du réseau'; } } }
 }
 async function setWord() {
   const w = $('code').value.trim(), b = $('cf').querySelector('button'); if (L.flat(w).length < 8) return toast('Mets au moins 8 lettres ou chiffres.');
   if (w === sheet.code) return toast('C’est déjà celui-là.');
   b.disabled = true;
-  try { await db.setCode(await L.phraseCode(w)); mem.set('word', w); if (sheet) sheet.code = w; toast('Mot de passe changé'); } catch { toast('Il faut du réseau pour le changer.'); }
+  try { const t = await L.phraseCode(w); await db.setCode(t); mem.set('word', w); if (sheet) { sheet.code = w; sheet.team = t; } toast('Mot de passe changé. Épingle le nouveau lien.'); } catch { toast('Il faut du réseau pour le changer.'); }
   b.disabled = false;
 }
-const invite = code => `Salut voici l'appli pour l'inventaire du bar.\n\n1. Ouvre ce lien : ${location.origin + location.pathname}\n2. Ajoute-la à ton écran d'accueil (Partager puis Sur l'écran d'accueil)\n3. Ouvre-la depuis l'icône et tape ce mot de passe : ${code}`;
+const invite = team => `Inventaire Beach Bar\nLe stock en direct est ici\n${location.origin + location.pathname}#e=${team}\nLa première fois tu mets ton prénom\nEnsuite tu appuies sur − quand tu sors une bouteille`;
 
 async function exportXls() {
   toast('Préparation du fichier…');
@@ -381,8 +382,8 @@ const A = {
   del: b => { if (!sure(b, 'Toucher encore pour supprimer')) return; const p = P.get(sheet.id); db.delProduct(sheet.id); P.delete(sheet.id); closeSheet(); render(); toast((p?.name || 'Produit') + ' supprimé', 'Annuler', () => { const { id, ...r } = p; db.addProduct(id, L.toDb(r)); render(); }); },
   settings: openSettings, close: b => { if (b?.id === 'veil' && sheet?.dirty) { sheet.dirty = false; return toast('Touche encore à côté pour abandonner ta saisie.'); } closeSheet(); }, xls: exportXls,
   delNote: (b, v, id) => { if (!sure(b)) return; N = N.filter(n => n.id !== id); db.delNote(id); rNote(); },
-  invite: () => sheet.code && copy(invite(sheet.code), 'Invitation copiée'),
-  kick: (b, v, id) => { if (!sure(b)) return; db.kick(id); b.closest('.row').remove(); },
+  invite: async () => { if (sheet.code) copy(invite(sheet.team), 'Message copié, colle-le dans le groupe'); },
+  kick: (b, v, id) => { if (!sure(b)) return; const n = M.find(m => m.id === id)?.name; for (const m of M) if (m.id === id || (m.name === n && m.id !== db.uid())) db.kick(m.id); b.closest('.row').remove(); },
   toast: () => { const f = toastAct; $('toast').hidden = true; toastAct = null; f?.(); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b, b.dataset.v, b.closest('[data-id]')?.dataset.id); });
@@ -402,7 +403,6 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && re
 
 /* ---------- Ouverture ---------- */
 const gate = html => { $('gate').innerHTML = `<div class="gate"><img src="icons/logo.svg" alt="" width="88" height="88"><h1>Beach Bar</h1>${html}</div>`; $('gate').hidden = false; $('app').hidden = true; };
-const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 
 function enter() {
   $('gate').hidden = true; $('gate').innerHTML = ''; $('app').hidden = false; render();
@@ -421,31 +421,38 @@ function enter() {
       const slow = net.slow && s.pending > 0; net = { ...s, slow }; clearTimeout(lag);
       if (s.pending && !slow) lag = setTimeout(() => { net.slow = true; soon(); }, 5000); soon();
     },
-    lost: e => { if (e?.code === 'permission-denied') { mem.set('in', ''); boot('Tu n’es plus dans l’équipe. Demande le nouveau mot de passe.'); } },
+    lost: e => { if (e?.code === 'permission-denied') { mem.set('in', ''); boot('Tu n’es plus dans l’équipe. Demande le nouveau lien.'); } },
   });
 }
+// Le lien de l'équipe porte le code après « # » : il n'est jamais envoyé au serveur qui héberge la page.
+const linkCode = () => L.cleanCode(new URLSearchParams(location.hash.slice(1)).get('e') || '');
 async function boot(msg) {
-  if (!db.demo && !standalone() && /iPhone|iPad/.test(navigator.userAgent) && !boot.web) {
-    gate(`<p>Installe l’appli d’abord, ça prend 10 secondes.</p><ol><li>Dans Safari, touche Partager (dans le menu ••• si tu ne le vois pas)</li><li>Choisis « Sur l’écran d’accueil » (« Add to Home Screen »), puis « Ajouter » (« Add »)</li><li>Ouvre Beach Bar depuis son icône</li></ol><button type="button" class="link" id="web">Continuer ici sans installer</button>`);
-    $('web').onclick = () => { boot.web = true; boot(); }; return;
-  }
-  if (mem.get('in') && db.uid()) return enter();
+  const code = linkCode(), bare = () => code && history.replaceState(null, '', location.pathname);
+  if (mem.get('in') && db.uid()) { bare(); return enter(); }
   gate('<p class="mut">Connexion…</p>');
-  let exists; try { exists = await db.teamExists(); } catch { gate('<p>Il faut du réseau pour la première connexion.</p><button type="button" class="btn big full" id="again">Réessayer</button>'); $('again').onclick = () => boot(); return; }
-  gate(`<p>${esc(msg || (exists ? 'Tape le mot de passe que ton collègue t’a donné. Une seule fois.' : 'Première ouverture : crée l’équipe.'))}</p><form id="gf"><div class="f"><label for="gn">Ton prénom</label><input id="gn" value="${esc(me)}" autocomplete="given-name" required></div>
-  ${exists ? '<div class="f"><label for="gc">Mot de passe de l’équipe</label><input id="gc" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>' : '<div class="f"><label for="gs">Stock à reprendre (fichier)</label><input id="gs" type="file" accept=".json,application/json"></div>'}
-  <button class="btn big full" type="submit">${exists ? 'Entrer' : 'Créer l’équipe'}</button><p class="err" id="ge" role="alert"></p></form>`);
-  $('gf').onsubmit = async e => {
-    e.preventDefault(); const b = e.target.querySelector('[type=submit]'); b.disabled = true; $('ge').textContent = ''; me = $('gn').value.trim(); mem.set('name', me);
-    try {
-      if (exists) {
-        const tries = await L.codeTries($('gc').value);
-        for (const [i, c] of tries.entries()) { try { await db.join(me, c); break; } catch (x) { if (x?.code !== 'permission-denied' || i === tries.length - 1) throw x; } }
-      }
-      else { const f = $('gs').files[0]; await db.create(me, { team: L.newCode(), admin: L.newCode(12) }, f ? JSON.parse(await f.text()) : null); }
-      mem.set('in', '1'); navigator.storage?.persist?.(); enter();
-    } catch (x) { b.disabled = false; $('ge').textContent = x?.code === 'permission-denied' ? 'Ce mot de passe n’est pas le bon.' : x instanceof SyntaxError ? 'Ce fichier n’est pas un stock Beach Bar.' : 'Pas de réseau, réessaie.'; }
+  let exists; try { exists = await db.teamExists(); } catch { gate('<p>Il faut du réseau pour la première connexion.</p><button type="button" class="btn big full" id="again">Réessayer</button>'); $('again').onclick = () => boot(msg); return; }
+  const link = exists && code.length === 8, face = link && await F.can();
+  gate(`<p>${esc(msg || (link ? 'Première fois ? Mets ton prénom, c’est tout.' : exists ? 'Ouvre l’appli avec le lien épinglé dans le groupe WhatsApp, ou tape le mot de passe de l’équipe.' : 'Première ouverture : crée l’équipe.'))}</p><form id="gf"><div class="f"><label for="gn">Ton prénom</label><input id="gn" value="${esc(me)}" autocomplete="given-name" maxlength="20" required></div>
+  ${link ? '' : exists ? '<div class="f"><label for="gc">Mot de passe de l’équipe</label><input id="gc" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></div>' : '<div class="f"><label for="gs">Stock à reprendre (fichier)</label><input id="gs" type="file" accept=".json,application/json"></div>'}
+  ${face ? '<label class="chk"><input type="checkbox" id="gk" checked> Me retenir avec Face ID</label>' : ''}<button class="btn big full" type="submit">${exists ? 'Entrer' : 'Créer l’équipe'}</button>${face ? '<button type="button" class="link" id="gr">Déjà venu ? Entrer avec Face ID</button>' : ''}<p class="err" id="ge" role="alert"></p></form>`);
+  const all = [...$('gf').querySelectorAll('button')], busy = v => all.forEach(b => { b.disabled = v; });
+  const go = async f => {
+    busy(true); $('ge').textContent = '';
+    try { await f(); mem.set('name', me); mem.set('in', '1'); bare(); navigator.storage?.persist?.(); enter(); }
+    catch (x) { busy(false); $('ge').textContent = x?.code === 'permission-denied' ? (link ? 'Ce lien n’est plus bon. Prends le nouveau dans le groupe WhatsApp.' : 'Ce mot de passe n’est pas le bon.') : x instanceof SyntaxError ? 'Ce fichier n’est pas un stock Beach Bar.' : x?.face || 'Pas de réseau, réessaie.'; }
   };
+  $('gf').onsubmit = e => {
+    e.preventDefault(); const n = $('gn').value.trim(); if (!n) return;
+    go(async () => {
+      me = n;
+      // Face ID d'abord : l'iPhone ne l'accepte que juste après l'appui. Refusé ou absent, on entre quand même.
+      if (face && $('gk').checked) { await F.keep(me); $('gk').checked = false; }
+      if (link) return db.join(me, code);
+      if (exists) { const tries = await L.codeTries($('gc').value); for (const [i, c] of tries.entries()) { try { return await db.join(me, c); } catch (x) { if (x?.code !== 'permission-denied' || i === tries.length - 1) throw x; } } }
+      const f = $('gs').files[0]; await db.create(me, { team: L.newCode(), admin: L.newCode(12) }, f ? JSON.parse(await f.text()) : null);
+    });
+  };
+  if (face) $('gr').onclick = () => go(async () => { const n = await F.recall().catch(() => ''); if (!n) throw { face: 'Face ID ne t’a pas reconnu. Mets juste ton prénom.' }; me = n; await db.join(me, code); });
 }
 
 /* Mise à jour : l'appli se remplace toute seule quand on la quitte des yeux, jamais pendant une saisie. */

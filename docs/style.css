@@ -139,3 +139,4 @@ html{overflow-anchor:none}.ctr button,.step button{border-color:var(--mut)}.ctr 
 .warn{border:1px solid var(--red);background:var(--redbg);border-radius:11px;padding:10px 12px;font-size:14px;margin:8px 0}.red{color:var(--red);font-weight:600;min-height:20px;margin:8px 0 0}
 .tip summary{min-height:44px;display:flex;align-items:center;color:var(--red);font-weight:600;cursor:pointer}
 .nm{overflow-wrap:anywhere;hyphens:auto}
+.chk{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px}.chk input{width:22px;height:22px;min-height:0;flex:none;padding:0;accent-color:var(--red)}
