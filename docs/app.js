@@ -217,7 +217,7 @@ function render() {
 /* ---------- Fiches ---------- */
 function openSheet(s, html) { sheet = s; $('sheet').innerHTML = html; $('sheet').hidden = $('veil').hidden = false; $('sheet').scrollTop = 0; $('toast').hidden = true; }
 const stepper = (id, v) => `<div class="step"><button type="button" data-a="st" data-v="-1" data-for="${id}" aria-label="Moins">−</button><input id="${id}" inputmode="decimal" autocomplete="off" value="${v == null || v === '' ? '' : String(v).replace('.', ',')}"><button type="button" data-a="st" data-v="1" data-for="${id}" aria-label="Plus">+</button></div>`;
-function closeSheet() { sheet = null; $('sheet').hidden = $('veil').hidden = true; $('sheet').innerHTML = ''; }
+function closeSheet() { sheet = null; $('sheet').hidden = $('veil').hidden = true; $('sheet').innerHTML = ''; if (mem.get('who')) setTimeout(sameName); }
 const opts = (a, v) => a.map(x => `<option${x === v ? ' selected' : ''}>${esc(x)}</option>`).join('');
 function openProduct(id) {
   const p = id ? P.get(id) : { name: '', cat: ui.cat, sub: ui.sub || SUBS[ui.cat][0], full: 0, open: 0, min: 2, par: 4 };
@@ -327,10 +327,11 @@ function openPerson(id) { const m = M.find(x => x.id === id); if (m) openSheet({
 async function openSettings() {
   const owner = !!mineM()?.owner, outs = L.outBy(D, today(), who);
   openSheet({ t: 'settings' }, `${headHtml(me)}<div id="mine">${doneHtml(me, 'Touche « − » dans Stock quand tu prends une bouteille : elle s’affiche ici et chez les autres.')}</div>
-  <h3>L’équipe</h3>${[...new Map(M.filter(m => m.id !== db.uid() && L.flat(m.name) !== L.flat(me)).map(m => [L.flat(m.name), m])).values()].map(m => `<div class="row" data-id="${esc(m.id)}"><button type="button" class="nm mate" data-a="person">${av(m.name)}<div>${esc(m.name)}<span>${outs.get(m.name) ? fq(outs.get(m.name)) + ' enlevée' + (outs.get(m.name) >= 2 ? 's' : '') + ' aujourd’hui' : 'Rien enlevé aujourd’hui'}</span></div></button>${owner ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('') || '<p class="mut sm">Personne d’autre pour l’instant.</p>'}
+  <h3>L’équipe</h3>${[...new Map(M.filter(m => m.id !== db.uid() && key(m.name) !== key(me)).map(m => [key(m.name), m])).values()].map(m => `<div class="row" data-id="${esc(m.id)}"><button type="button" class="nm mate" data-a="person">${av(m.name)}<div>${esc(m.name)}<span>${outs.get(m.name) ? fq(outs.get(m.name)) + ' enlevée' + (outs.get(m.name) >= 2 ? 's' : '') + ' aujourd’hui' : 'Rien enlevé aujourd’hui'}</span></div></button>${owner ? '<button type="button" class="link" data-a="kick">Retirer</button>' : ''}</div>`).join('') || '<p class="mut sm">Personne d’autre pour l’instant.</p>'}
   ${owner ? `<h3>Mot de passe de l’équipe</h3><form id="cf"><div class="tools" style="margin:6px 0 8px"><input id="code" aria-label="Mot de passe de l’équipe" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="…"><button class="btn" type="submit">Changer</button></div></form><button type="button" class="btn full big" data-a="invite">Copier le message à épingler</button><p class="mut sm" style="margin-top:8px">Le lien fait entrer sans mot de passe : garde-le dans le groupe. Pour quelqu’un qui part : retire-le, change le mot de passe, puis épingle le nouveau message.</p><h3>Ton code de responsable</h3><p class="code" id="acode">…</p><p class="mut sm"><b>Note-le maintenant ailleurs que dans cette appli.</b> Si ce téléphone t’oublie, ton lien te fera entrer comme simple membre : c’est ce code qui te rend tes droits, ici même.</p>` : `<details class="own"><summary>Tu es responsable ? Taper ton code</summary>${ownerForm}</details>`}
-  <form id="nf" style="margin-top:18px"><div class="f"><label for="sn">Ton prénom</label><div class="tools" style="margin:0"><input id="sn" value="${esc(me)}" autocomplete="given-name"><button class="btn" type="submit">Changer</button></div></div></form>
+  <form id="nf" style="margin-top:18px"><div class="f"><label for="sn">Ton prénom</label><div class="tools" style="margin:0"><input id="sn" value="${esc(me)}" autocomplete="given-name" maxlength="20"><button class="btn" type="submit">Changer</button></div></div></form><p class="c" id="fk" hidden><button type="button" class="link" data-a="face">Me retenir avec Face ID</button></p>
   <button type="button" class="btn big" data-a="xls">Exporter en Excel</button><p class="c"><button type="button" class="link" data-a="close">Fermer</button></p>`);
+  F.can().then(y => { if (y && $('fk')) $('fk').hidden = false; });
   if (owner) { try { const c = await db.codes(); const w = mem.get('word'), known = w && await L.phraseCode(w) === c.team ? w : c.team; if ($('code')) { $('code').value = sheet.code = known; sheet.team = c.team; $('acode').textContent = c.admin; } } catch { if ($('code')) { $('code').placeholder = $('acode').textContent = 'Il faut du réseau'; } } }
 }
 async function setWord() {
@@ -380,17 +381,17 @@ const A = {
   adopt: (b, v, id) => { const x = proposals().find(y => y.p.id === id); if (x) { db.setProduct(id, { ...x.s, set: true }); Object.assign(P.get(id), x.s, { set: true }); render(); } },
   adoptAll: () => { for (const { p, s } of proposals()) { db.setProduct(p.id, { ...s, set: true }); Object.assign(P.get(p.id), s, { set: true }); } render(); toast('Seuils ajustés'); },
   del: b => { if (!sure(b, 'Toucher encore pour supprimer')) return; const p = P.get(sheet.id); db.delProduct(sheet.id); P.delete(sheet.id); closeSheet(); render(); toast((p?.name || 'Produit') + ' supprimé', 'Annuler', () => { const { id, ...r } = p; db.addProduct(id, L.toDb(r)); render(); }); },
-  twinYes: () => { const n = sheet.name; if (n !== me) rename(n); closeSheet(); render(); toast('Salut ' + n); },
+  twinYes: () => { const n = sheet.name; mem.set('who', ''); closeSheet(); toast('Salut ' + n); if (n !== me) rename(n); render(); }, face: () => { closeSheet(); face(me); },
   settings: openSettings, close: b => { if (sheet?.t === 'twin') return; if (b?.id === 'veil' && sheet?.dirty) { sheet.dirty = false; return toast('Touche encore à côté pour abandonner ta saisie.'); } closeSheet(); }, xls: exportXls,
   delNote: (b, v, id) => { if (!sure(b)) return; N = N.filter(n => n.id !== id); db.delNote(id); rNote(); },
   invite: async () => { if (!sheet.team) return toast('Il faut du réseau pour préparer le message.'); copy(invite(sheet.team), 'Message copié, colle-le dans le groupe'); },
-  kick: (b, v, id) => { if (!sure(b)) return; const n = M.find(m => m.id === id)?.name; for (const m of M) if (m.id === id || (L.flat(m.name) === L.flat(n) && m.id !== db.uid())) db.kick(m.id); b.closest('.row').remove(); },
+  kick: (b, v, id) => { if (!sure(b)) return; const n = M.find(m => m.id === id)?.name; for (const m of M) if (m.id === id || (key(m.name) === key(n) && m.id !== db.uid())) db.kick(m.id); b.closest('.row').remove(); },
   toast: () => { const f = toastAct; $('toast').hidden = true; toastAct = null; f?.(); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && !b.disabled) A[b.dataset.a]?.(b, b.dataset.v, b.closest('[data-id]')?.dataset.id); });
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'pf') saveProduct(); if (e.target.id === 'ntf') sendNote(); if (e.target.id === 'cf') setWord(); if (e.target.id === 'of') beOwner();
-  if (e.target.id === 'tf') { const n = $('tn').value.trim(); if (!n || twin(n)) return toast('Ce prénom est déjà pris, ajoute une initiale.'); rename(n); closeSheet(); render(); toast('Salut ' + n); }
-  if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (!n || n === me) return; if (L.flat(n) !== L.flat(me) && twin(n)) return toast('Ce prénom est déjà pris, ajoute une initiale.'); rename(n); closeSheet(); render(); toast('Salut ' + n); } });
+  if (e.target.id === 'tf') { const n = $('tn').value.trim(); if (!n || twin(n)) return toast('Ce prénom est déjà pris, ajoute une initiale.'); mem.set('who', ''); closeSheet(); render(); toast('Salut ' + n); rename(n); }
+  if (e.target.id === 'nf') { const n = $('sn').value.trim(); if (!n || n === me) return; if (key(n) !== key(me) && twin(n)) return toast('Ce prénom est déjà pris, ajoute une initiale.'); closeSheet(); toast('Salut ' + n); rename(n); render(); } });
 document.addEventListener('input', e => { if (e.target.id === 'q') { ui.q = e.target.value; rInv(); } if (e.target.id === 'lt') listSync(); if (e.target.id === 'cv') { sheet.touched = true; readCv(); padSync(); } if (sheet && e.target.closest('#sheet')) sheet.dirty = true; });
 document.addEventListener('focusin', e => { if (e.target.id === 'cv' || e.target.closest('.step')) e.target.select?.(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet && sheet.t !== 'twin') closeSheet(); if (e.key === 'Enter' && e.target.id === 'cv') { e.preventDefault(); padOk(); } });
@@ -407,17 +408,26 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && re
 /* ---------- Ouverture ---------- */
 const gate = html => { $('gate').innerHTML = `<div class="gate"><img src="icons/logo.svg" alt="" width="88" height="88"><h1>Beach Bar</h1>${html}</div>`; $('gate').hidden = false; $('app').hidden = true; };
 
-let gone = false, arrived = '';   // arrived : '' rien à vérifier, 'typed' prénom tapé, 'face' retrouvé par Face ID
+let gone = false;
 // Deux « Julie » mélangeraient leurs bouteilles ; « julie » et « Julié » compteraient pour trois personnes.
-const twin = n => M.find(m => m.id !== db.uid() && L.flat(m.name) === L.flat(n));
+const key = n => L.flat(n) || String(n).trim().toLowerCase();
+const twin = n => M.find(m => m.id !== db.uid() && key(m.name) === key(n));
+async function face(n) {
+  const old = mem.get('key'); if (!await F.can()) return;
+  toast('Regarde ton iPhone : Face ID retient « ' + n + ' »'); const id = await F.keep(n);
+  if (id) { mem.set('key', id); if (old && old !== id) F.forget(old); toast('Face ID retient « ' + n + ' »'); } else toast('Face ID n’a pas retenu « ' + n + ' ». Réessaie dans ton profil.');
+}
 function rename(n) {
   const was = me; me = n; mem.set('name', n); db.rename(n); const m = mineM(); if (m) m.name = n;
-  if (L.flat(n) !== L.flat(was) && mem.get('key')) { const old = mem.get('key'); mem.set('key', ''); F.keep(n).then(id => { if (id) { mem.set('key', id); F.forget(old); } else mem.set('key', old); }); }
+  // L'ancienne clé part d'abord : elle pourrait être le prénom de quelqu'un d'autre.
+  if (key(n) !== key(was) && mem.get('key')) { F.forget(mem.get('key')); face(n); }
 }
+// La question reste due tant qu'elle n'a pas de réponse, même si la page est fermée : 'typed' prénom tapé, 'face' retrouvé par Face ID.
+let listed = false;
 function sameName() {
-  const how = arrived; arrived = ''; if (!how) return; const t = twin(me); if (!t) return;
-  if (how === 'face') { if (t.name !== me) { me = t.name; mem.set('name', me); db.rename(me); } return; }
-  openSheet({ t: 'twin', name: t.name }, `<h2>Il y a déjà ${esc(t.name)} dans l’équipe</h2><p class="c">C’est toi, sur ce téléphone ou un autre ?</p><div class="acts"><button type="button" class="btn full big" data-a="twinYes">Oui, c’est moi</button></div><form id="tf" style="margin-top:18px"><div class="f"><label for="tn">Non ? Ajoute l’initiale de ton nom</label><input id="tn" value="${esc(me)} " maxlength="20" autocomplete="off"></div><button type="submit" class="btn big">Je suis quelqu’un d’autre</button></form>`);
+  const how = mem.get('who'); if (!how || !listed || sheet) return; const t = twin(me); if (!t) return mem.set('who', '');
+  if (how === 'face') { mem.set('who', ''); if (t.name !== me) { me = t.name; mem.set('name', me); db.rename(me); } return; }
+  openSheet({ t: 'twin', name: t.name }, `<h2>Il y a déjà ${esc(t.name)} dans l’équipe</h2><p class="c">Tu as déjà utilisé cette appli sous ce prénom ?</p><div class="acts"><button type="button" class="btn full big" data-a="twinYes">Oui, c’était moi</button></div><form id="tf" style="margin-top:18px"><div class="f"><label for="tn">Non ? Ajoute l’initiale de ton nom</label><input id="tn" value="${esc(me)} " maxlength="20" autocomplete="off"></div><button type="submit" class="btn big">Je suis quelqu’un d’autre</button></form>`);
 }
 const ownerForm = '<form id="of"><div class="f"><label for="oc">Code de responsable, 12 caractères</label><div class="tools" style="margin:0"><input id="oc" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"><button class="btn" type="submit">Valider</button></div></div></form>';
 async function beOwner() {
@@ -436,7 +446,7 @@ function enter() {
   db.listen({
     products: (a, cached) => { if (cached && !a.length && !ready) return; P = new Map(a.map(p => [p.id, L.fromDb(p)])); ready = true; soon(); },
     counts: a => { C = a.sort((x, y) => (x.id < y.id ? -1 : 1)); soon(); },
-    deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); }, 150); }, notes: a => { N = a; soon(); }, members: (a, cached) => { M = a; if (!cached) sameName(); soon(); },
+    deliveries: a => { const g = news(a); D = a; soon(); if (g) setTimeout(() => { const p = P.get(g.pid); if (toastAct && !$('toast').hidden) return; toast(`${g.by} ${saying(g)}${p && g.k !== 'c' ? '. Reste ' + fq(total(p)) : ''}`); }, 150); }, notes: a => { N = a; soon(); }, members: (a, cached) => { M = a; if (!cached) { listed = true; sameName(); } soon(); },
     status: s => { // sur un wifi lent, rien ne dit que ça n'est pas parti : au bout de 5 secondes on prévient
       const slow = net.slow && s.pending > 0; net = { ...s, slow }; clearTimeout(lag);
       if (s.pending && !slow) lag = setTimeout(() => { net.slow = true; soon(); }, 5000); soon();
@@ -468,13 +478,13 @@ async function boot(msg) {
       me = n;
       // Face ID d'abord : l'iPhone ne l'accepte que juste après l'appui. Refusé ou absent, on entre quand même.
       if (face && $('gk').checked && kept !== me) { $('ge').textContent = 'Regarde ton iPhone…'; const id = await F.keep(me); kept = me; if (id) { mem.set('key', id); } $('ge').textContent = ''; }
-      arrived = 'typed';
+      mem.set('who', 'typed');
       if (link) return db.join(me, code);
       if (exists) { const tries = await L.codeTries($('gc').value); for (const [i, c] of tries.entries()) { try { return await db.join(me, c); } catch (x) { if (x?.code !== 'permission-denied' || i === tries.length - 1) throw x; } } }
       const f = $('gs').files[0]; await db.create(me, { team: L.newCode(), admin: L.newCode(12) }, f ? JSON.parse(await f.text()) : null);
     });
   };
-  if (face) $('gr').onclick = () => go(async () => { $('ge').textContent = 'Regarde ton iPhone…'; const f = await F.recall().catch(() => null); if (!f) throw { face: 'Face ID ne t’a pas reconnu. Mets juste ton prénom.' }; me = f.name; mem.set('key', f.id); arrived = 'face'; await db.join(me, code); });
+  if (face) $('gr').onclick = () => go(async () => { $('ge').textContent = 'Regarde ton iPhone…'; const f = await F.recall().catch(() => null); if (!f) throw { face: 'Face ID ne t’a pas reconnu. Mets juste ton prénom.' }; me = f.name; mem.set('key', f.id); mem.set('who', 'face'); await db.join(me, code); });
 }
 
 /* Mise à jour : l'appli se remplace toute seule quand on la quitte des yeux, jamais pendant une saisie. */
@@ -482,7 +492,7 @@ function updates() {
   if (!('serviceWorker' in navigator)) return;
   let fresh = null, going = false; const had = !!navigator.serviceWorker.controller;
   const apply = () => { if (fresh && document.hidden && !sheet && !$('nt')?.value) fresh.postMessage('go'); };
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had || going) return; going = true; const go = () => (sheet || $('nt')?.value || $('gn')?.value ? setTimeout(go, 1000) : location.reload()); go(); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had || going) return; going = true; const go = () => (sheet || $('nt')?.value || $('gn')?.value || $('gf')?.querySelector(':disabled') ? setTimeout(go, 1000) : location.reload()); go(); });
   navigator.serviceWorker.register('sw.js').then(r => {
     const look = w => w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) { fresh = w; apply(); } });
     if (r.waiting && navigator.serviceWorker.controller) fresh = r.waiting;
