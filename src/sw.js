@@ -1,6 +1,10 @@
 // Garde l'appli sur le téléphone : elle s'ouvre sans réseau. Le stock, lui, est géré par fire.js.
 const V = 'bb-__VERSION__', FILES = __FILES__;
-self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))));
+self.addEventListener('install', e => e.waitUntil((async () => {
+  await (await caches.open(V)).addAll(FILES.map(f => new Request(f, { cache: 'reload' })));
+  // Le lien de l'équipe vient d'être touché (rien n'est encore saisi) : passer tout de suite à cette version.
+  if ((await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })).some(c => c.url.includes('#e='))) await self.skipWaiting();
+})()));
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith('bb-') && k !== V) await caches.delete(k);
   await self.clients.claim();

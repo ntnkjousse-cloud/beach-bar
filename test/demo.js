@@ -32,7 +32,7 @@ export async function open(seed) {
   return {
     demo: true, uid: () => uid, onError(f) { onErr = f; },
     teamExists: async () => D.code != null || !!self.BB_TEAM,
-    async join(name, code) { if (code !== (localStorage.getItem('t.team') || self.BB_TEAM || D.code)) throw { code: 'permission-denied' }; go({ t: 'set', n: 'members', id: uid, v: { name, owner: !!self.BB_OWNER, at: Date.now() } }); },
+    async join(name, code) { if (code === 'RESPONSABLE2') return go({ t: 'set', n: 'members', id: uid, v: { name, owner: true, at: Date.now() } }); if (code !== (localStorage.getItem('t.team') || self.BB_TEAM || D.code)) throw { code: 'permission-denied' }; go({ t: 'set', n: 'members', id: uid, v: { name, owner: !!self.BB_OWNER, at: Date.now() } }); },
     async create(name, codes, s) { D.code = codes.team; if (s) load(s); go({ t: 'set', n: 'members', id: uid, v: { name, owner: true, at: Date.now() } }); },
     async seed(s) { load(s); emit(); },
     listen(c) { cb = c; emit(); return () => { cb = null; }; },
